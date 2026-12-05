@@ -1,0 +1,8 @@
+# Keep LF line endings in every checkout, including Windows with core.autocrlf=true.
+# Shell hooks with CRLF break ("/bin/sh^M", "set: -\r: invalid option"), which would silently disable
+# the L0 git hooks on a machine installed from a Windows clone.
+* text=auto eol=lf
+*.sh text eol=lf
+.githooks/* text eol=lf
+l0/git-hooks/* text eol=lf
+LICENSE text eol=lf

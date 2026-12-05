@@ -1,0 +1,62 @@
+# CI for enterprise (on-prem GitLab, .NET, K8s).
+# Use from the project's .gitlab-ci.yml:
+#   include:
+#     - local: ci/gitlab/harness.gitlab-ci.yml
+# Air-gapped: point the *_IMAGE variables to the internal registry.
+variables:
+  DOTNET_IMAGE: mcr.microsoft.com/dotnet/sdk:10.0   # keep within vendor support (SEC-006)
+  NODE_VERSION_MAJOR: "22"
+  GITLEAKS_IMAGE: zricethezav/gitleaks:latest   # pin by digest in the internal registry
+  TRIVY_IMAGE: aquasec/trivy:latest             # pin by digest in the internal registry
+  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:latest-alpine
+
+stages: [verify, security]
+
+# Every MR (created by a human or an agent) must pass this.
+harness:verify:
+  stage: verify
+  image: $DOTNET_IMAGE
+  before_script:
+    - |
+      if ! command -v node >/dev/null; then
+        apt-get update -qq && apt-get install -y -qq nodejs >/dev/null
+      fi
+  script:
+    # profile comes from the project's .agents/harness.json (set "profile": "enterprise")
+    - node scripts/verify.mjs
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+harness:secrets:
+  stage: security
+  image: { name: $GITLEAKS_IMAGE, entrypoint: [""] }
+  script:
+    - gitleaks detect --no-banner --redact --source . --report-format sarif --report-path gitleaks.sarif
+  artifacts:
+    when: always
+    paths: [gitleaks.sarif]
+
+harness:trivy-fs:
+  stage: security
+  image: { name: $TRIVY_IMAGE, entrypoint: [""] }
+  script:
+    - trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
+
+harness:k8s-manifests:
+  stage: security
+  image: { name: $KUBECONFORM_IMAGE, entrypoint: [""] }
+  script:
+    - /kubeconform -strict -summary -ignore-missing-schemas deploy/
+  rules:
+    - exists: [deploy/**/*]
+
+# Changes to the harness itself need human approval (CODEOWNERS + "Code owner approval" on protected branches).
+harness:protected-paths:
+  stage: verify
+  image: alpine:3.20
+  script:
+    - echo "This MR changes .agents/, scripts/guards/ or ci/ — Code Owner (DevSecOps) approval required."
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: [.agents/**/*, scripts/guards/**/*, ci/**/*, .gitlab-ci.yml, CODEOWNERS]

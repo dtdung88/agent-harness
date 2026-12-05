@@ -1,0 +1,14 @@
+# Owners of the harness, guards and CI. Kept at the repository root so both GitHub and GitLab read it.
+# Replace @your-handle with your GitHub/GitLab username (or a group/team).
+# Solo repos: keep "Require review from Code Owners" OFF until someone else (a collaborator,
+# Dependabot, a cloud agent) opens pull requests; you cannot approve your own PR.
+/.agents/          @your-handle
+/l0/               @your-handle
+/scripts/guards/   @your-handle
+/scripts/lib/      @your-handle
+/evals/            @your-handle
+/ci/               @your-handle
+/.github/          @your-handle
+/.githooks/        @your-handle
+/.gitlab-ci.yml    @your-handle
+/CODEOWNERS        @your-handle

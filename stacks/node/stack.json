@@ -1,0 +1,10 @@
+{
+  "name": "node",
+  "description": "Node/TypeScript (example for personal projects). Runs only when package.json exists.",
+  "verify": [
+    { "name": "node: install (lockfile)", "run": "npm ci --ignore-scripts", "requires": "npm", "when": "package.json" },
+    { "name": "node: lint", "run": "npm run lint --if-present", "requires": "npm", "when": "package.json" },
+    { "name": "node: test", "run": "npm test --if-present", "requires": "npm", "when": "package.json" },
+    { "name": "node: audit", "run": "npm audit --omit=dev --audit-level=high", "requires": "npm", "when": "package.json" }
+  ]
+}
