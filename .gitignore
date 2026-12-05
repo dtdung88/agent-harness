@@ -1,0 +1,9 @@
+# Guard audit log: kept locally, ship to central logging if needed — never commit
+.agents/audit/
+# Per-user agent settings (not generated adapters)
+.claude/settings.local.json
+.env
+.env.*
+*.pfx
+*.pem
+*.key

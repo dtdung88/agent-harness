@@ -1,0 +1,78 @@
+# agent-harness
+
+A **vendor-neutral** harness for AI coding agents (Claude Code, Codex, …), built for DevSecOps.
+The harness belongs to the **project**, not to the agent: switching agents does not mean rewriting your workflow or policy.
+
+## Three layers
+
+| Layer | Where | Role |
+|---|---|---|
+| 1. Enforcement | `.githooks/`, `.github/workflows/`, `ci/gitlab/`, `CODEOWNERS`, sandbox | Mandatory for every agent and every human. This is where real security lives |
+| 2. Canonical | `.agents/` (`harness.json`, `AGENTS.base.md`, `skills/`), `stacks/` | Single source of truth |
+| 3. Adapters (generated) | `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.mcp.json`, `.codex/` | Per-agent translation. Never edit by hand |
+
+## Personal baseline (L0) — install once per machine
+
+L0 applies to **every repository** you open, including a brand-new one with no rules yet: no push to protected branches, no force push, no hook bypass, no secret reads, destructive operations blocked. See `docs/DESIGN.md` §6.1.
+
+```bash
+node l0/install.mjs              # dry run: shows exactly what will change
+node l0/install.mjs --apply      # install (backs up every file it touches)
+node l0/install.mjs --doctor     # check the installed state
+node l0/install.mjs --uninstall --apply
+```
+
+Rewriting your own feature branch is allowed with `--force-with-lease`; the guard asks first if the push would discard commits by another author. Recommended alongside it, because IDE background fetches can defeat the lease: `git config --global push.useForceIfIncludes true`.
+
+Then add your own remotes (e.g. `github.com/<your-account>/`) to `~/.agent-harness/policy.json > boundaries.allowed_remote_prefixes`. First push of a brand-new repo to `main` is a human-only override: `HARNESS_ALLOW_PROTECTED_PUSH=1 git push -u origin main`.
+
+## Project harness — getting started
+
+```bash
+# 1. Copy this template into your project (or use it as a template repo)
+# 2. Edit .agents/harness.json: profile (personal|enterprise), stacks, mcp
+node scripts/sync-agents.mjs          # generate adapters for Claude + Codex
+git config core.hooksPath .githooks   # enable pre-commit
+node scripts/verify.mjs --local       # dry run (missing tools only warn)
+```
+
+Commit the generated adapters so agents work right after cloning. CI runs `sync-agents.mjs --check` to catch hand edits.
+
+## Choosing stacks per project
+
+`stacks` in `harness.json` is a list of pluggable profiles. `core` is always on.
+
+| Project | `profile` | `stacks` | CI |
+|---|---|---|---|
+| Enterprise .NET + on-prem K8s | `enterprise` | `["dotnet", "k8s"]` | `include: local: ci/gitlab/harness.gitlab-ci.yml` |
+| Personal (anything) | `personal` | `["node"]`, … | `.github/workflows/harness.yml` |
+
+To add a stack (Go, Python, Terraform, …), create `stacks/<name>/stack.json` (verify steps) and `AGENTS.fragment.md` (conventions). No script changes needed.
+
+## Adding a new agent
+
+Add a `targets.has('<agent>')` branch in `scripts/sync-agents.mjs` that translates `harness.json` into that agent's format. Layers 1 and 2 stay unchanged.
+
+## Guard and policy
+
+- Rules live in `harness.json > commands.rules`, as `deny` (block) or `ask` (require a human).
+- Claude: `prefix` rules become `permissions`, and a `PreToolUse` hook calls `scripts/guards/guard.mjs`. The hook uses regexes, so it also catches compound commands such as `a && git push -f`.
+- Codex: `sandbox_mode`, `approval_policy` and `network_access` follow the profile. Setting `"rules": true` generates `.codex/rules/harness.rules` (execpolicy), **but verify the syntax against your Codex version first**.
+- Every agent still has to pass the git hooks and CI.
+- When changing a rule, add cases to `evals/guard-cases.json`. `node evals/eval-guard.mjs` is the policy regression suite.
+- Audit: every command that passes through the guard is logged to `.agents/audit/commands.jsonl` (gitignored). In enterprise setups, ship this file to central logging.
+
+## Caveats
+
+- The guard is only the **first line of defense**. Regexes can be bypassed, so real limits must come from credentials: the agent's kubeconfig has dev/staging RBAC only, CI tokens are least-privilege, and production changes only go through the pipeline/GitOps.
+- Codex only loads the project's `.codex/config.toml` when the project is trusted. Enterprises can enforce settings with an admin-managed `requirements.toml`.
+- On GitLab, enable **Code owner approval** on protected branches so `CODEOWNERS` takes effect.
+- In air-gapped environments, point the `*_IMAGE` variables in CI to the internal registry and pin them by digest.
+
+## Design
+
+The overall design (scopes L0/L1/L2, developer and operator planes, policy intents, SDLC playbook, roadmap) is in [`docs/DESIGN.md`](docs/DESIGN.md).
+
+## License
+
+[Apache-2.0](LICENSE)
