@@ -1,0 +1,6 @@
+#!/bin/sh
+# This repo sets a local core.hooksPath, which disables the personal L0 global hooks.
+# Delegate to the L0 dispatcher when it is installed so protected-branch and force-push checks still apply.
+L0="$HOME/.agent-harness/git-hooks/_dispatch.sh"
+if [ -x "$L0" ]; then exec "$L0" pre-push "$@"; fi
+exit 0

@@ -1,0 +1,11 @@
+{
+  "name": "dotnet",
+  "description": ".NET (enterprise). Requires the .NET SDK.",
+  "verify": [
+    { "name": "dotnet: restore", "run": "dotnet restore", "requires": "dotnet" },
+    { "name": "dotnet: format check", "run": "dotnet format --verify-no-changes --no-restore", "requires": "dotnet", "optional": true },
+    { "name": "dotnet: build (warnings = errors)", "run": "dotnet build --no-restore -warnaserror", "requires": "dotnet" },
+    { "name": "dotnet: test", "run": "dotnet test --no-build --verbosity minimal", "requires": "dotnet" },
+    { "name": "dotnet: vulnerable packages", "run": "node scripts/checks/dotnet-vuln.mjs", "requires": "dotnet" }
+  ]
+}

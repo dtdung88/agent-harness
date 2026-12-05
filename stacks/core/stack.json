@@ -1,0 +1,10 @@
+{
+  "name": "core",
+  "description": "Always on: checks the harness itself and scans for secrets.",
+  "verify": [
+    { "name": "harness: adapters in sync", "run": "node scripts/sync-agents.mjs --check" },
+    { "name": "harness: guard policy eval", "run": "node evals/eval-guard.mjs" },
+    { "name": "harness: L0 guard eval", "run": "node l0/eval-guard.mjs" },
+    { "name": "secrets: gitleaks", "run": "gitleaks detect --no-banner --redact --source .", "requires": "gitleaks", "optional": true }
+  ]
+}

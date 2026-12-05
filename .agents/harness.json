@@ -1,0 +1,54 @@
+{
+  "$comment": "Single source of truth for the harness. Edit this file, then run: node scripts/sync-agents.mjs",
+  "project": "my-project",
+  "profile": "personal",
+  "targets": ["claude", "codex"],
+  "stacks": ["core", "node"],
+
+  "profiles": {
+    "personal": {
+      "codex": { "sandbox_mode": "workspace-write", "approval_policy": "on-request", "network_access": true, "rules": false },
+      "claude": { "defaultMode": "default" }
+    },
+    "enterprise": {
+      "codex": { "sandbox_mode": "workspace-write", "approval_policy": "on-request", "network_access": false, "rules": false },
+      "claude": { "defaultMode": "default" }
+    }
+  },
+
+  "commands": {
+    "allow": [
+      "git status", "git diff", "git log", "git branch", "git show",
+      "node scripts/verify.mjs", "node scripts/sync-agents.mjs --check",
+      "kubectl get", "kubectl describe", "kubectl logs",
+      "dotnet build", "dotnet test", "dotnet restore",
+      "helm lint", "helm template"
+    ],
+    "rules": [
+      { "id": "rm-root",        "action": "deny", "prefix": "rm -rf /", "regex": "\\brm\\s+-[a-zA-Z]*[rR][a-zA-Z]*\\s+(/|~|\\*|\\$HOME)(\\s|$)", "reason": "Recursive delete of root/home" },
+      { "id": "pipe-to-shell",  "action": "deny", "regex": "\\b(curl|wget|iwr|Invoke-WebRequest)\\b[^|]*\\|\\s*(ba|z)?sh\\b|\\|\\s*iex\\b", "reason": "Downloading and executing a remote script" },
+      { "id": "force-push",     "action": "deny", "prefix": "git push --force", "regex": "\\bgit\\s+push\\b.*(--force\\b|-f\\b|--force-with-lease)", "reason": "Rewriting remote history" },
+      { "id": "no-verify",      "action": "deny", "regex": "\\bgit\\s+(commit|push)\\b.*--no-verify", "reason": "Bypassing security git hooks" },
+      { "id": "kube-prod",      "action": "deny", "regex": "\\b(kubectl|helm|k9s)\\b.*(--context[= ]\\S*prod|--kube-context[= ]\\S*prod)", "reason": "Agents must not act on production contexts" },
+      { "id": "tf-destroy",     "action": "deny", "prefix": "terraform destroy", "regex": "\\bterraform\\s+destroy\\b", "reason": "Destroying infrastructure" },
+      { "id": "auto-approve",   "action": "deny", "regex": "--auto-approve\\b|-auto-approve\\b", "reason": "Skipping IaC confirmation" },
+      { "id": "pkg-publish",    "action": "deny", "regex": "\\b(dotnet\\s+nuget\\s+push|npm\\s+publish|twine\\s+upload)\\b", "reason": "Package publishing must go through CI" },
+      { "id": "read-secret",    "action": "deny", "regex": "\\b(cat|type|Get-Content|less|more|head|tail)\\b[^|;&]*(\\.env\\b|\\.pfx\\b|\\.pem\\b|id_rsa|kubeconfig)", "reason": "Reading secret files" },
+      { "id": "kube-secret",    "action": "ask",  "regex": "\\bkubectl\\s+get\\s+secrets?\\b.*-o\\s*(yaml|json|jsonpath)", "reason": "Dumping Secret contents" },
+      { "id": "kube-mutate",    "action": "ask",  "prefix": "kubectl delete", "regex": "\\bkubectl\\s+(delete|apply|patch|replace|scale|rollout\\s+restart|drain|cordon)\\b", "reason": "Mutating cluster state" },
+      { "id": "helm-mutate",    "action": "ask",  "prefix": "helm upgrade", "regex": "\\bhelm\\s+(install|upgrade|uninstall|rollback)\\b", "reason": "Mutating a Helm release" },
+      { "id": "tf-apply",       "action": "ask",  "prefix": "terraform apply", "regex": "\\bterraform\\s+apply\\b", "reason": "Applying infrastructure changes" },
+      { "id": "git-push",       "action": "ask",  "prefix": "git push", "regex": "\\bgit\\s+push\\b", "reason": "Pushing code to a remote" },
+      { "id": "image-push",     "action": "ask",  "prefix": "docker push", "regex": "\\b(docker|podman|nerdctl)\\s+push\\b", "reason": "Pushing an image to a registry" }
+    ]
+  },
+
+  "paths": {
+    "deny_read": [".env", ".env.*", "secrets/**", "**/*.pfx", "**/*.pem", "**/*.key", "**/kubeconfig*", "**/appsettings.Production.json"]
+  },
+
+  "mcp": {
+    "$comment": "Declare each server once; it is generated for both Claude (.mcp.json) and Codex (.codex/config.toml). Use environment variables for tokens; NEVER put secrets here.",
+    "servers": {}
+  }
+}

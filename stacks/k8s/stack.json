@@ -1,0 +1,9 @@
+{
+  "name": "k8s",
+  "description": "On-prem Kubernetes: manifests/Helm/Kustomize under deploy/.",
+  "verify": [
+    { "name": "k8s: kubeconform", "run": "kubeconform -strict -summary -ignore-missing-schemas deploy/", "requires": "kubeconform" },
+    { "name": "k8s: kube-linter", "run": "kube-linter lint deploy/", "requires": "kube-linter", "optional": true },
+    { "name": "k8s: trivy config scan", "run": "trivy config --exit-code 1 --severity HIGH,CRITICAL deploy/", "requires": "trivy" }
+  ]
+}

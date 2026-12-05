@@ -1,0 +1,12 @@
+#!/bin/sh
+# Agent-independent enforcement layer: runs on EVERY commit (human or agent).
+# Enable with:  git config core.hooksPath .githooks
+set -e
+node scripts/sync-agents.mjs --check
+node evals/eval-guard.mjs
+node l0/eval-guard.mjs
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --no-banner --redact
+else
+  echo "⚠ gitleaks not installed — skipping local secret scan (CI still scans)."
+fi

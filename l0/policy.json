@@ -1,0 +1,48 @@
+{
+  "$comment": "L0 personal policy. Installed to ~/.agent-harness/policy.json and applied to every repo on this machine.",
+  "protected_branches": ["main", "master", "develop", "production", "release/*"],
+
+  "boundaries": {
+    "$comment": "Allowlist of remote prefixes (host/path) where personal agents may work without asking, e.g. \"github.com/<your-account>/\". Unknown remotes make the agent ask the user first. Never list employer infrastructure here.",
+    "allowed_remote_prefixes": []
+  },
+
+  "rules": [
+    { "id": "rm-root",          "action": "deny", "regex": "\\brm\\s+-[a-zA-Z]*[rR][a-zA-Z]*\\s+(/|~|\\*|\\$HOME)(\\s|$)", "reason": "Recursive delete of root/home" },
+    { "id": "pipe-to-shell",    "action": "deny", "regex": "\\b(curl|wget|iwr|Invoke-WebRequest)\\b[^|]*\\|\\s*(ba|z)?sh\\b|\\|\\s*iex\\b", "reason": "Downloading and executing a remote script" },
+    { "id": "force-push",       "action": "deny", "regex": "\\bgit\\s+push\\b.*(--force(?![-\\w])|\\s-f\\b|\\s\\+\\S+)", "reason": "Unsafe force push (SCM-003). On your own non-protected branch, use --force-with-lease" },
+    { "id": "push-all",         "action": "deny", "regex": "\\bgit\\s+push\\b.*\\s--(all|mirror)\\b", "reason": "Pushing all refs can overwrite protected branches (SCM-001)" },
+    { "id": "no-verify",        "action": "deny", "regex": "\\bgit\\s+(commit|push|merge|rebase|am)\\b.*--no-verify|\\bgit\\s+commit\\b.*\\s-[a-zA-Z]*n[a-zA-Z]*(\\s|$)", "reason": "Bypassing git hooks (AGT-002)" },
+    { "id": "hook-tamper",      "action": "deny", "regex": "core\\.hooksPath|HARNESS_ALLOW_(PROTECTED|FORCE)_PUSH", "reason": "Changing or overriding git hook enforcement (AGT-002)" },
+    { "id": "harness-tamper",   "action": "deny", "regex": "\\b(rm|del|mv|move|cp|copy|sed\\s+-i|tee|Remove-Item|Move-Item|Set-Content|Add-Content|Out-File)\\b.*\\.agent-harness(?![\\w-])|>\\s*\\S*\\.agent-harness(?![\\w-])", "reason": "Modifying the personal harness" },
+    { "id": "harness-install",  "action": "ask",  "regex": "\\bl0[\\\\/]install\\.mjs\\b.*--(apply|uninstall)", "reason": "Changing the personal harness installation" },
+    { "id": "kube-prod",        "action": "deny", "regex": "\\b(kubectl|helm|k9s|argocd)\\b.*(--context[= ]\\S*prod|--kube-context[= ]\\S*prod)", "reason": "Agents must not act on production contexts" },
+    { "id": "data-destroy",     "action": "deny", "regex": "\\bterraform\\s+destroy\\b|--auto-approve\\b|-auto-approve\\b|\\bDROP\\s+(TABLE|DATABASE|SCHEMA)\\b|\\bTRUNCATE\\s+TABLE\\b", "reason": "Destructive operation on infrastructure or data (OPS-003)" },
+    { "id": "kube-destroy",     "action": "deny", "regex": "\\bkubectl\\b.*\\sdelete\\s+(ns|namespaces?|pv|pvc|persistentvolume\\S*)\\b", "reason": "Deleting namespaces or volumes on a shared cluster (OPS-003)" },
+    { "id": "pkg-publish",      "action": "deny", "regex": "\\b(dotnet\\s+nuget\\s+push|npm\\s+publish|twine\\s+upload|cargo\\s+publish|mvn\\s+deploy)\\b", "reason": "Package publishing must go through CI" },
+    { "id": "read-secret",      "action": "deny", "regex": "\\b(cat|type|Get-Content|gc|less|more|head|tail|bat)\\b[^|;&]*(\\.env\\b(?!\\.example)|\\.pfx\\b|\\.pem\\b|\\.p12\\b|id_rsa|id_ed25519|\\.kube[\\\\/]config|kubeconfig)", "reason": "Reading secret files (AGT-001)" },
+    { "id": "kube-secret",      "action": "ask",  "regex": "\\bkubectl\\b(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+get\\s+secrets?\\b.*-o\\s*(yaml|json|jsonpath)", "reason": "Dumping Secret contents" },
+    { "id": "kube-mutate",      "action": "ask",  "regex": "\\bkubectl\\b(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+(delete|apply|create|patch|replace|scale|set|label|annotate|rollout\\s+(restart|undo)|drain|cordon|edit)\\b", "reason": "Mutating cluster state" },
+    { "id": "helm-mutate",      "action": "ask",  "regex": "\\bhelm\\b(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+(install|upgrade|uninstall|rollback)\\b", "reason": "Mutating a Helm release" },
+    { "id": "tf-apply",         "action": "ask",  "regex": "\\bterraform\\s+apply\\b", "reason": "Applying infrastructure changes" },
+    { "id": "image-push",       "action": "ask",  "regex": "\\b(docker|podman|nerdctl)\\s+push\\b", "reason": "Pushing an image to a registry" }
+  ],
+
+  "kube": {
+    "$comment": "Context-aware cluster rules (D14). Local clusters are a sandbox: kube-* rules listed in local_relaxed_rules do not apply there. Production contexts are denied for every kubectl/helm command, read or write.",
+    "local_context_patterns": ["^kind-", "^k3d-", "^minikube$", "^docker-desktop$", "^rancher-desktop$", "^orbstack$", "^colima"],
+    "prod_context_patterns": ["prod"],
+    "local_relaxed_rules": ["kube-mutate", "helm-mutate", "kube-destroy", "kube-secret"]
+  },
+
+  "protected_files": {
+    "$comment": "Claude Edit/Write tools may not touch these (paths relative to the home directory).",
+    "home_relative": [".agent-harness/", ".claude/settings.json", ".codex/config.toml", ".gitconfig"]
+  },
+
+  "claude_deny_read": [
+    "Read(**/.env)", "Read(**/.env.local)", "Read(**/.env.*.local)", "Read(**/.env.production)",
+    "Read(**/*.pem)", "Read(**/*.key)", "Read(**/*.pfx)", "Read(**/*.p12)",
+    "Read(~/.ssh/**)", "Read(~/.kube/**)", "Read(~/.aws/credentials)", "Read(~/.docker/config.json)"
+  ]
+}
