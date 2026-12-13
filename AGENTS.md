@@ -39,6 +39,7 @@ Run a single command: `node scripts/verify.mjs`. It runs:
 - `node scripts/sync-agents.mjs --check`
 - `node evals/eval-guard.mjs`
 - `node l0/eval-guard.mjs`
+- `node l0/eval-install.mjs`
 - `gitleaks detect --no-banner --redact --source .` _(optional)_
 - `npm ci --ignore-scripts`
 - `npm run lint --if-present`

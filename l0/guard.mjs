@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // agent-harness L0 guard: personal baseline applied to every repo on this machine.
-// Loads policy.json from its own directory (installed at ~/.agent-harness/).
+// Loads policy.json (managed) and policy.local.json (user-owned) from its own directory, installed at ~/.agent-harness/.
 //
 //   node guard.mjs --hook claude            PreToolUse payload on stdin (Bash, PowerShell, Edit, Write, ...)
 //   node guard.mjs --session-start claude   SessionStart payload on stdin; adds a data-boundary note if needed
@@ -19,9 +19,32 @@ export const GIT_ENV = Object.fromEntries(Object.entries(process.env)
   .filter(([k]) => !/^GIT_/i.test(k) || /^GIT_(EXEC_PATH|CONFIG_GLOBAL|CONFIG_NOSYSTEM|ASKPASS|TERMINAL_PROMPT)$/i.test(k)));
 const gitSync = (args, opts = {}) => spawnSync('git', args, { encoding: 'utf8', env: GIT_ENV, ...opts });
 
+const isPrefixList = (v) => Array.isArray(v) && v.every((p) => typeof p === 'string' && p.trim() !== '');
+
+// User-owned settings. Only known keys are read, so this file can never override a managed rule.
+// An invalid value is ignored with a warning: the guard then asks more often, never less.
+export function loadLocalPolicy(file) {
+  const local = { allowed_remote_prefixes: [], warnings: [] };
+  if (!fs.existsSync(file)) return local;
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* reported below */ }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    local.warnings.push('policy.local.json is not a valid JSON object; it is ignored');
+    return local;
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === '$comment') continue;
+    if (key !== 'allowed_remote_prefixes') local.warnings.push(`policy.local.json: unknown key "${key}" is ignored`);
+    else if (isPrefixList(value)) local.allowed_remote_prefixes = value;
+    else local.warnings.push('policy.local.json: allowed_remote_prefixes must be a list of non-empty strings; it is ignored');
+  }
+  return local;
+}
+
 export function loadPolicy(file = path.join(HERE, 'policy.json')) {
   const p = JSON.parse(fs.readFileSync(file, 'utf8'));
   p.compiled = p.rules.map((r) => ({ ...r, re: new RegExp(r.regex, 'i') }));
+  p.local = loadLocalPolicy(path.join(path.dirname(file), 'policy.local.json'));
   return p;
 }
 
@@ -176,7 +199,7 @@ export function remoteAllowed(cwd, policy) {
     .replace(/:\d+\//, '/')             // port
     .replace(/\.git$/, '')
     .toLowerCase();
-  const allowed = (policy.boundaries.allowed_remote_prefixes || []).some((p) => url.startsWith(p.toLowerCase()));
+  const allowed = policy.local.allowed_remote_prefixes.some((p) => url.startsWith(p.toLowerCase()));
   return { hasRemote: true, allowed };
 }
 
@@ -197,10 +220,14 @@ async function main() {
   if (args[0] === '--session-start') {
     const input = JSON.parse((await readStdin()) || '{}');
     const cwd = input.cwd || process.cwd();
+    const notes = policy.local.warnings.map((w) => `${w}. Tell the user; do not edit the file yourself.`);
     const b = remoteAllowed(cwd, policy);
     if (b.hasRemote && !b.allowed) {
+      notes.push('The origin remote of this repository is not in the personal allowlist. Before reading or changing code, ask the user to confirm that this codebase may be processed by this agent (data boundary, AGT-005).');
+    }
+    if (notes.length) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext:
-        '[agent-harness L0] The origin remote of this repository is not in the personal allowlist. Before reading or changing code, ask the user to confirm that this codebase may be processed by this agent (data boundary, AGT-005).' } }));
+        notes.map((n) => `[agent-harness L0] ${n}`).join('\n') } }));
     }
     process.exit(0);
   }
