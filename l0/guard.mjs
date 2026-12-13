@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isGitConfigFile, parseShell, TAMPER_CHECKS } from './tamper.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -166,7 +167,14 @@ export function evaluate(command, policy, options = {}) {
   const relaxed = new Set(kube.local_relaxed_rules);
   const nonLocalParts = segments.filter((s) => !localSegments.has(s));
   let ask = null;
+  const shell = parseShell(command);
   for (const r of policy.compiled) {
+    if (r.check) { // structural rule: the regex only decides for text that could not be parsed
+      const hit = shell.opaque.some((t) => r.re.test(t)) ? { decision: r.action } : TAMPER_CHECKS[r.check](shell.commands, { cwd, home: os.homedir() });
+      if (hit?.decision === 'deny') return { decision: 'deny', rule: r };
+      if (hit) ask ??= { decision: 'ask', rule: { ...r, ...hit } };
+      continue;
+    }
     const candidates = relaxed.has(r.id) && localSegments.size ? nonLocalParts : parts;
     if (!candidates.some((p) => r.re.test(p))) continue;
     if (r.action === 'deny') return { decision: 'deny', rule: r };
@@ -179,6 +187,9 @@ export function evaluateFileWrite(filePath, policy, home = os.homedir()) {
   if (!filePath) return { decision: 'allow' };
   const norm = (p) => path.resolve(p).replace(/\\/g, '/').toLowerCase();
   const target = norm(filePath);
+  if (isGitConfigFile(target, home)) {
+    return { decision: 'deny', rule: { id: 'protected-file', reason: 'Editing a git config file directly can disable the git hooks (AGT-002). Use "git config" for other settings' } };
+  }
   for (const rel of policy.protected_files.home_relative) {
     const prot = norm(path.join(home, rel)); // path.resolve drops any trailing slash
     const isDir = rel.endsWith('/');

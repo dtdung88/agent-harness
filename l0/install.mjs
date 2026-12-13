@@ -115,6 +115,7 @@ function planInstall() {
 
   // 1. Harness files
   const files = {
+    'tamper.mjs': fs.readFileSync(path.join(SRC, 'tamper.mjs'), 'utf8'), // before guard.mjs, which imports it
     'guard.mjs': fs.readFileSync(path.join(SRC, 'guard.mjs'), 'utf8'),
     'policy.json': JSON.stringify(policy, null, 2) + '\n',
     'rules.md': rules + '\n',
@@ -123,7 +124,7 @@ function planInstall() {
     ...Object.fromEntries(HOOK_NAMES.map((n) => [`git-hooks/${n}`, `#!/bin/sh\nexec "$(dirname "$0")/_dispatch.sh" ${n} "$@"\n`])),
   };
   step(`Write harness files to ${H}`,
-    `guard.mjs, policy.json, rules.md, git-hooks/_dispatch.sh, protected-branches (${policy.protected_branches.join(', ')}),\n` +
+    `guard.mjs, tamper.mjs, policy.json, rules.md, git-hooks/_dispatch.sh, protected-branches (${policy.protected_branches.join(', ')}),\n` +
     `${HOOK_NAMES.length} hook shims that run L0 checks and then chain to each repo's own .git/hooks/<name>`,
     () => { for (const [rel, c] of Object.entries(files)) write(path.join(H, rel), c, rel.startsWith('git-hooks/') ? 0o755 : undefined); });
 
