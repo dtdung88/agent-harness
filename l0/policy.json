@@ -1,11 +1,6 @@
 {
-  "$comment": "L0 personal policy. Installed to ~/.agent-harness/policy.json and applied to every repo on this machine.",
+  "$comment": "L0 personal policy. Installed to ~/.agent-harness/policy.json and applied to every repo on this machine. Managed: every install replaces it. Your own settings belong in policy.local.json next to it.",
   "protected_branches": ["main", "master", "develop", "production", "release/*"],
-
-  "boundaries": {
-    "$comment": "Allowlist of remote prefixes (host/path) where personal agents may work without asking, e.g. \"github.com/<your-account>/\". Unknown remotes make the agent ask the user first. Never list employer infrastructure here.",
-    "allowed_remote_prefixes": []
-  },
 
   "rules": [
     { "id": "rm-root",          "action": "deny", "regex": "\\brm\\s+-[a-zA-Z]*[rR][a-zA-Z]*\\s+(/|~|\\*|\\$HOME)(\\s|$)", "reason": "Recursive delete of root/home" },

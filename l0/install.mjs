@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { loadLocalPolicy } from './guard.mjs';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -32,6 +33,7 @@ const CLAUDE_MD = path.join(CLAUDE_DIR, 'CLAUDE.md');
 const CODEX_DIR = path.join(HOME, '.codex');
 const CODEX_MD = path.join(CODEX_DIR, 'AGENTS.md');
 const STATE = path.join(H, 'install-state.json');
+const LOCAL = path.join(H, 'policy.local.json'); // user-owned: created once, never overwritten
 const BACKUPS = path.join(HOME, '.agent-harness-backups', new Date().toISOString().replace(/[:.]/g, '-'));
 
 const fwd = (p) => p.replace(/\\/g, '/');
@@ -84,8 +86,33 @@ function oldestBackupSettings() {
 function escape(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 const indent = (s) => s.split('\n').map((l) => '      ' + l).join('\n');
 
+// Older versions kept the allowlist in the managed policy.json. A damaged file has nothing to carry over.
+function legacyAllowlist() {
+  try {
+    const old = JSON.parse(fs.readFileSync(path.join(H, 'policy.json'), 'utf8')).boundaries.allowed_remote_prefixes;
+    return old.filter((p) => typeof p === 'string' && p.trim());
+  } catch { return []; }
+}
+
 // ---------------------------------------------------------------- install
 function planInstall() {
+  // 0. User-owned settings. Runs before policy.json is replaced, which may hold entries to carry over.
+  if (fs.existsSync(LOCAL)) {
+    const local = loadLocalPolicy(LOCAL);
+    const detail = [`your settings, never overwritten; allowed remotes: ${local.allowed_remote_prefixes.join(', ') || '(none)'}`, ...local.warnings.map((w) => `⚠ ${w}`)];
+    plan.push({ title: `Keep ${LOCAL}`, detail: detail.join('\n'), run: null });
+  } else {
+    const carried = legacyAllowlist();
+    const content = {
+      $comment: 'Your own L0 settings; the installer never overwrites this file. allowed_remote_prefixes: remotes (host/path) where personal agents may work without asking, e.g. "github.com/<your-account>/". Never list employer infrastructure here.',
+      allowed_remote_prefixes: carried,
+    };
+    step(`Create ${LOCAL}`, `your settings, created once; allowed remotes carried over from policy.json: ${carried.join(', ') || '(none)'}`, () => {
+      fs.mkdirSync(H, { recursive: true });
+      fs.writeFileSync(LOCAL, JSON.stringify(content, null, 2) + '\n', { flag: 'wx' }); // wx: fail rather than overwrite
+    });
+  }
+
   // 1. Harness files
   const files = {
     'guard.mjs': fs.readFileSync(path.join(SRC, 'guard.mjs'), 'utf8'),
@@ -189,7 +216,8 @@ function planUninstall() {
       });
     }
   }
-  step(`Remove ${H}`, 'audit log is kept in the backup folder', () => {
+  step(`Remove ${H}`, 'audit log and policy.local.json are kept in the backup folder', () => {
+    backup(LOCAL);
     if (fs.existsSync(path.join(H, 'audit'))) fs.cpSync(path.join(H, 'audit'), path.join(BACKUPS, 'audit'), { recursive: true });
     fs.rmSync(H, { recursive: true, force: true });
   });
@@ -209,11 +237,14 @@ function doctor() {
   check(fs.existsSync(CLAUDE_MD) && fs.readFileSync(CLAUDE_MD, 'utf8').includes(BEGIN), 'Claude user rules (CLAUDE.md block)');
   if (fs.existsSync(CODEX_DIR)) check(fs.existsSync(CODEX_MD) && fs.readFileSync(CODEX_MD, 'utf8').includes(BEGIN), 'Codex user rules (AGENTS.md block)', 're-run installer');
   check(spawnSync(process.platform === 'win32' ? 'where' : 'which', ['gitleaks'], { stdio: 'ignore' }).status === 0, 'gitleaks available for pre-commit secret scan', 'install gitleaks');
-  const allow = readJson(path.join(H, 'policy.json'), policy).boundaries.allowed_remote_prefixes;
-  check(allow.length > 0, `personal remote allowlist (${allow.length} entries)`, `edit ${fwd(path.join(H, 'policy.json'))} > boundaries.allowed_remote_prefixes`);
-  const local = spawnSync('git', ['config', '--local', '--get', 'core.hooksPath'], { encoding: 'utf8', env: gitEnv });
-  if (local.status === 0) {
-    const dir = local.stdout.trim();
+  const local = loadLocalPolicy(LOCAL);
+  for (const w of local.warnings) check(false, w, `edit ${fwd(LOCAL)}`);
+  const allow = local.allowed_remote_prefixes;
+  check(allow.length > 0, `personal remote allowlist (${allow.length} entries)`,
+    fs.existsSync(LOCAL) ? `edit ${fwd(LOCAL)} > allowed_remote_prefixes` : 'run: node l0/install.mjs --apply');
+  const override = spawnSync('git', ['config', '--local', '--get', 'core.hooksPath'], { encoding: 'utf8', env: gitEnv });
+  if (override.status === 0) {
+    const dir = override.stdout.trim();
     const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim();
     const prePush = path.resolve(top, dir, 'pre-push');
     const delegates = fs.existsSync(prePush) && fs.readFileSync(prePush, 'utf8').includes('.agent-harness/git-hooks/_dispatch.sh');

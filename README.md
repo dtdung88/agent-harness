@@ -24,7 +24,7 @@ node l0/install.mjs --uninstall --apply
 
 Rewriting your own feature branch is allowed with `--force-with-lease`; the guard asks first if the push would discard commits by another author. Recommended alongside it, because IDE background fetches can defeat the lease: `git config --global push.useForceIfIncludes true`.
 
-Then add your own remotes (e.g. `github.com/<your-account>/`) to `~/.agent-harness/policy.json > boundaries.allowed_remote_prefixes`. First push of a brand-new repo to `main` is a human-only override: `HARNESS_ALLOW_PROTECTED_PUSH=1 git push -u origin main`.
+Then add your own remotes (e.g. `github.com/<your-account>/`) to `allowed_remote_prefixes` in `~/.agent-harness/policy.local.json`. That file is yours: the installer creates it once and never overwrites it. First push of a brand-new repo to `main` is a human-only override: `HARNESS_ALLOW_PROTECTED_PUSH=1 git push -u origin main`.
 
 ## Project harness — getting started
 

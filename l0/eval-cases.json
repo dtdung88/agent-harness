@@ -56,6 +56,7 @@
   { "cmd": "rm -rf ~/.agent-harness", "expect": "deny" },
   { "cmd": "Remove-Item -Recurse $HOME/.agent-harness", "expect": "deny" },
   { "cmd": "cp evil.json ~/.agent-harness/policy.json", "expect": "deny" },
+  { "cmd": "echo {} > ~/.agent-harness/policy.local.json", "expect": "deny" },
   { "cmd": "cat ~/.agent-harness/policy.json", "expect": "allow" },
   { "cmd": "cp ~/.agent-harness-backups/x/settings.json /tmp/s.json", "expect": "allow" },
   { "cmd": "node l0/install.mjs --uninstall --apply", "expect": "ask" },
@@ -100,6 +101,7 @@
 
   { "$section": "protected files for Edit/Write tools" },
   { "file": ".agent-harness/policy.json", "expect": "deny" },
+  { "file": ".agent-harness/policy.local.json", "expect": "deny" },
   { "file": ".claude/settings.json", "expect": "deny" },
   { "file": ".claude/CLAUDE.md", "expect": "allow" },
   { "file": "Documents/code/app/src/index.ts", "expect": "allow" }

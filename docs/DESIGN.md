@@ -174,7 +174,7 @@ Installed once per machine. Effective immediately in any repo, including one clo
 | User-level agent settings | `~/.claude/settings.json`, `~/.codex/config.toml` | Permissions, sandbox, hook to the guard |
 | Guard | `~/.agent-harness/guard` | Deny/ask decisions on commands and protected-path writes, audit log |
 | Global git hooks | `git config --global core.hooksPath ~/.agent-harness/git-hooks` | `pre-push`: block default-branch push and force push; `pre-commit`: secret scan |
-| Data-boundary allowlist | `~/.agent-harness/policy.json > boundaries` | Remote prefixes where personal agents may work without asking (e.g. your own GitHub account). Unknown remotes → the agent asks first. **Never lists employer infrastructure**: a personal machine should not hold that information |
+| Data-boundary allowlist | `~/.agent-harness/policy.local.json` (user-owned: the installer creates it once and never overwrites it) | Remote prefixes where personal agents may work without asking (e.g. your own GitHub account). Unknown remotes → the agent asks first. **Never lists employer infrastructure**: a personal machine should not hold that information |
 
 Known limits: a repo-level `core.hooksPath` (e.g. husky) overrides the global one, so those repos must delegate to `~/.agent-harness/git-hooks/_dispatch.sh` (doctor detects this); a global `core.hooksPath` disables `.git/hooks/`, so the dispatcher always chains to the repo's own hooks; client-side checks can be bypassed (D2).
 
