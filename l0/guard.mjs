@@ -168,9 +168,10 @@ export function evaluate(command, policy, options = {}) {
   const nonLocalParts = segments.filter((s) => !localSegments.has(s));
   let ask = null;
   const shell = parseShell(command);
+  const ctx = { cwd, home: os.homedir(), protectedFiles: policy.protected_files.home_relative };
   for (const r of policy.compiled) {
     if (r.check) { // structural rule: the regex only decides for text that could not be parsed
-      const hit = shell.opaque.some((t) => r.re.test(t)) ? { decision: r.action } : TAMPER_CHECKS[r.check](shell.commands, { cwd, home: os.homedir() });
+      const hit = shell.opaque.some((t) => r.re.test(t)) ? { decision: r.action } : TAMPER_CHECKS[r.check](shell.commands, ctx);
       if (hit?.decision === 'deny') return { decision: 'deny', rule: r };
       if (hit) ask ??= { decision: 'ask', rule: { ...r, ...hit } };
       continue;

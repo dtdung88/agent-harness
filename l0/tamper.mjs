@@ -1,4 +1,4 @@
-// Structural checks for the hook-tamper and harness-tamper rules: find out what a command writes, so that
+// Structural checks for the tamper rules (those with "check" in policy.json): find out what a command writes, so that
 // reading or mentioning a protected setting stays free. Used by guard.mjs.
 //
 // This is not a full shell. Only commands known to treat their arguments as data are exempt from text matching.
@@ -126,7 +126,7 @@ const WRAPPERS = { sudo: 'ugCDhpRTU', doas: 'uC', env: 'uC', nohup: '', command:
   timeout: 'sk', stdbuf: 'ioe', setsid: '', xargs: 'InPLsdaE' };
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'pwsh', 'powershell', 'cmd']);
 const INTERPRETERS = /^(python[\d.]*|node|deno|bun|perl|ruby|php)$/;
-const WRITES_ALL_ARGS = new Set(['rm', 'unlink', 'rmdir', 'shred', 'truncate', 'touch', 'chmod', 'chown', 'chgrp', 'mkdir', 'mv', 'tee',
+const WRITES_ALL_ARGS = new Set(['rm', 'unlink', 'rmdir', 'shred', 'truncate', 'touch', 'chmod', 'chown', 'chgrp', 'mkdir', 'mv', 'tee', 'sponge',
   'del', 'erase', 'rd', 'ri', 'move', 'mi', 'ren', 'rni', 'ni', 'remove-item', 'move-item', 'rename-item', 'new-item', 'set-content',
   'add-content', 'clear-content', 'out-file', 'tee-object']);
 const WRITES_LAST_ARG = new Set(['cp', 'ln', 'install', 'rsync', 'scp', 'copy', 'cpi', 'copy-item']);
@@ -216,10 +216,42 @@ function writtenPaths(verb, args) {
     const exec = args.findIndex((a) => /^-(exec|execdir|ok|okdir)$/.test(a));
     const sub = exec < 0 ? [] : args.slice(exec + 1).filter((a) => a !== ';' && a !== '+');
     const written = sub.length ? writtenPaths(path.basename(sub[0]), sub.slice(1)) : [];
-    const patterns = args.filter((_, i) => /^-i?(path|wholename)$/.test(args[i - 1] ?? ''));
-    return [...(args.includes('-delete') ? [...roots, ...patterns] : []),...written.flatMap((p) => (p.includes('{}') ? roots : [p]))];
+    const valueOf = (re) => args.filter((_, i) => re.test(args[i - 1] ?? ''));
+    const paths = valueOf(/^-i?(path|wholename)$/), names = valueOf(/^-i?name$/);
+    const found = [...roots, ...paths, ...roots.flatMap((r) => (names.length ? names : paths.length ? [] : ['*']).map((n) => `${r}/${n}`))];
+    return [...(args.includes('-delete') ? found : []), ...written.flatMap((p) => (p.includes('{}') ? found : [p]))];
   }
   return [];
+}
+
+const REMOVES = new Set(['rm', 'rmdir', 'unlink', 'shred', 'del', 'erase', 'rd', 'ri', 'remove-item']);
+const MOVES = new Set(['mv', 'move', 'mi', 'ren', 'rni', 'move-item', 'rename-item']);
+
+// Effects on whole directories: paths that disappear, directories filled with unknown names ("cp -r x/. dir"),
+// and files created inside a destination directory ("cp a.json dir" → dir/a.json, or a glob such as dir/*.json).
+function directoryEffects(verb, args) {
+  const plain = args.filter((a) => !a.startsWith('-'));
+  if (REMOVES.has(verb)) return { removed: plain, filled: [], inside: [] };
+  if (!MOVES.has(verb) && !WRITES_LAST_ARG.has(verb)) return { removed: [], filled: [], inside: [] };
+  const target = writtenPaths(MOVES.has(verb) ? 'cp' : verb, args)[0];
+  const sources = plain.filter((a) => a !== target);
+  const unknown = sources.some((a) => /(^|[\\/])\.$/.test(a) || (verb === 'rsync' && /[\\/]$/.test(a)));
+  return {
+    removed: MOVES.has(verb) ? sources : [],
+    filled: unknown ? [target] : [],
+    inside: sources.map((a) => `${target}/${a.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}`),
+  };
+}
+
+// Can the glob in the last part of "pattern" name the file, or a directory above it? As in a shell, "*" skips dotfiles.
+function globReaches(pattern, file) {
+  const slash = pattern.lastIndexOf('/');
+  const dir = pattern.slice(0, slash + 1), glob = pattern.slice(slash + 1);
+  if (!/[*?]/.test(glob) || !file.startsWith(dir)) return false;
+  const name = file.slice(dir.length).split('/')[0];
+  if (name.startsWith('.') && !glob.startsWith('.')) return false;
+  const re = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${re}$`).test(name);
 }
 
 function resolvePath(p, cwd, home) {
@@ -227,12 +259,13 @@ function resolvePath(p, cwd, home) {
   return path.resolve(cwd, expanded).replace(/\\/g, '/');
 }
 
-// Calls visit(command, writtenPaths) for every command, following "cd".
+// Calls visit(command, writtenPaths, resolve) for every command, following "cd".
 function walk(commands, { cwd, home }, visit) {
   let dir = cwd || process.cwd();
   for (const c of commands) {
     if (CHANGES_DIR.has(c.verb)) { dir = resolvePath(c.args.find((a) => !a.startsWith('-')) ?? '~', dir, home); continue; }
-    visit(c, [...c.writes, ...writtenPaths(c.verb, c.args)].map((p) => resolvePath(p, dir, home)));
+    const resolve = (p) => resolvePath(p, dir, home);
+    visit(c, [...c.writes, ...writtenPaths(c.verb, c.args)].map(resolve), resolve);
   }
 }
 
@@ -340,5 +373,21 @@ export const TAMPER_CHECKS = {
     let hit = false;
     walk(commands, ctx, (_, written) => { hit ||= written.some((p) => /(^|\/)\.agent-harness([/*?]|$)/i.test(p)); });
     return hit ? { decision: 'deny' } : null;
+  },
+  // Same list as the Edit/Write tools: protected_files.home_relative.
+  'protected-files'(commands, ctx) {
+    let decision = null;
+    const files = ctx.protectedFiles.map((f) => resolvePath(f, ctx.home, ctx.home).toLowerCase());
+    walk(commands, ctx, (c, written, resolve) => {
+      const { removed, filled, inside } = directoryEffects(c.verb, c.args);
+      const lower = (paths) => paths.map((p) => resolve(p).toLowerCase());
+      const within = (p, dir) => p === dir || p.startsWith(`${dir.replace(/\/$/, '')}/`);
+      const direct = [...written.map((p) => p.toLowerCase()), ...lower(inside)].some((p) => files.some((f) => within(p, f)))
+        || written.some((p) => files.some((f) => globReaches(p.toLowerCase(), f)));
+      const parentGone = lower(removed).some((p) => files.some((f) => within(f, p)));
+      const maybe = lower(filled).some((p) => files.some((f) => within(f, p))) || lower(inside).some((p) => files.some((f) => globReaches(p, f)));
+      decision = strictest(decision, direct || parentGone ? 'deny' : null, maybe ? 'ask' : null);
+    });
+    return decision && { decision, ...(decision === 'ask' && { reason: 'Copying into a directory that holds agent configuration; it may overwrite it' }) };
   },
 };
