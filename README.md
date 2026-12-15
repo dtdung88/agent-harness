@@ -66,7 +66,7 @@ Add a `targets.has('<agent>')` branch in `scripts/sync-agents.mjs` that translat
 ## Guard and policy
 
 - Rules live in `harness.json > commands.rules`, as `deny` (block) or `ask` (require a human).
-- Claude: `prefix` rules become `permissions`, and a `PreToolUse` hook calls `scripts/guards/guard.mjs`. The hook uses regexes, so it also catches compound commands such as `a && git push -f`.
+- Claude: `prefix` rules become `permissions`, and a `PreToolUse` hook calls `scripts/guards/guard.mjs`. The hook parses the command line (`l0/tamper.mjs`), so it also catches compound commands such as `a && git push -f` or `bash -c "…"`, but not text that only mentions a command.
 - Codex: `sandbox_mode`, `approval_policy` and `network_access` follow the profile. Setting `"rules": true` generates `.codex/rules/harness.rules` (execpolicy), **but verify the syntax against your Codex version first**.
 - Every agent still has to pass the git hooks and CI.
 - When changing a rule, add cases to `evals/guard-cases.json`. `node evals/eval-guard.mjs` is the policy regression suite.

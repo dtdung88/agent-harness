@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isGitConfigFile, parseShell, TAMPER_CHECKS } from './tamper.mjs';
+import { commandText, followDirs, gitOptions, gitSubcommand, isGitConfigFile, parseShell, TAMPER_CHECKS } from './tamper.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -106,19 +106,16 @@ function currentBranch(cwd) {
 
 const unquote = (s) => s.replace(/^["']|["']$/g, '');
 
-// Normalize "git [-C dir] [-c k=v] [--git-dir=..] [--no-pager] <sub> ..." to "git <sub> ..." and report -C.
-export function normalizeGit(segment) {
-  const m = segment.match(/\bgit((?:\s+(?:-C\s+\S+|-c\s+\S+|--(?:git-dir|work-tree|namespace|exec-path)(?:=\S+|\s+\S+)|--no-pager|--paginate|-p|--bare|--no-replace-objects|--literal-pathspecs))*)\s+([a-z][\w-]*)\b(.*)$/i);
-  if (!m) return null;
-  const dirOpt = m[1].match(/-C\s+(\S+)/);
-  return { normalized: `git ${m[2]}${m[3]}`, sub: m[2].toLowerCase(), rest: m[3], dir: dirOpt ? unquote(dirOpt[1]) : null };
+// The same for a git command inside text that is not parsed, such as code for an interpreter.
+function gitInText(text) {
+  const m = text.match(/\bgit\s[^]*/i);
+  return m && gitSubcommand(m[0].split(/["'`(),\s]+/).slice(1).filter(Boolean));
 }
 
-// Explicit refspec targets in "git push <remote> <refspec>...": returns destination branch names.
-function pushTargets(rest, currentBranchName) {
-  const args = rest.replace(/["']/g, '').trim().split(/\s+/).filter((a) => a && !a.startsWith('-'));
-  if (args.length < 2) return []; // no explicit refspec: pushes current branch
-  return args.slice(1).map((spec) => spec.replace(/^\+/, '').split(':').pop().replace(/^(refs\/)?heads\//, ''))
+// Destination branches of "git push <remote> <refspec>...". Empty without an explicit refspec: the current branch is pushed.
+function pushTargets(names, currentBranchName) {
+  return names.slice(1).filter((n) => n !== '$(stdin)')
+    .map((spec) => spec.replace(/^\+/, '').split(':').pop().replace(/^(refs\/)?heads\//, ''))
     .map((t) => (/^(HEAD|@)$/.test(t) && currentBranchName) || t);
 }
 
@@ -129,10 +126,9 @@ function currentKubeContext() {
 
 // AGT-008: a lease-protected force push may only discard commits written by the current user.
 // Returns null when safe, or a reason string when the user must confirm.
-function foreignCommitsReason(repoDir, rest, currentBranchName) {
+function foreignCommitsReason(repoDir, names, currentBranchName) {
   const git = (...a) => gitSync(['-C', repoDir || process.cwd(), ...a]);
-  const args = rest.trim().split(/\s+/).filter((a) => a && !a.startsWith('-'));
-  const specs = args.length >= 2 ? args.slice(1) : [currentBranchName].filter(Boolean);
+  const specs = names.length >= 2 ? names.slice(1) : [currentBranchName].filter(Boolean);
   if (!specs.length) return 'cannot determine which branch is being force-pushed';
   const me = git('config', 'user.email').stdout.trim().toLowerCase();
   if (!me) return 'git user.email is not set, so commit ownership cannot be checked';
@@ -142,7 +138,7 @@ function foreignCommitsReason(repoDir, rest, currentBranchName) {
     const src = srcRaw === 'HEAD' || !srcRaw ? 'HEAD' : srcRaw;
     const dst = (dstRaw === 'HEAD' ? currentBranchName : dstRaw)?.replace(/^refs\/heads\//, '');
     if (!dst) return 'cannot determine the destination branch';
-    const remote = args[0] || git('config', `branch.${dst}.remote`).stdout.trim() || 'origin';
+    const remote = names[0] || git('config', `branch.${dst}.remote`).stdout.trim() || 'origin';
     const tracking = `refs/remotes/${remote}/${dst}`;
     if (git('rev-parse', '--verify', '--quiet', tracking).status !== 0) continue; // new branch on the remote: nothing to lose
     const log = git('log', '--format=%ae', `${src}..${tracking}`);
@@ -153,81 +149,80 @@ function foreignCommitsReason(repoDir, rest, currentBranchName) {
   return null;
 }
 
+// Protected-branch rules (SCM-001, AGT-008) for one git command that runs in dir.
+function checkGit({ sub, rest, dirs }, dir, protectedBranches) {
+  if (sub !== 'push' && sub !== 'commit') return null;
+  const repoDir = dirs.length ? path.resolve(dir || process.cwd(), ...dirs) : dir;
+  const branch = currentBranch(repoDir);
+  const onProtected = branch && branchMatches(branch, protectedBranches) && branch;
+  if (sub === 'commit') {
+    return onProtected ? { decision: 'ask', rule: { id: 'protected-commit', reason: `Committing directly on protected branch "${branch}" (AGT-008). Prefer a feature branch.` } } : null;
+  }
+  const { flags, names } = gitOptions(sub, rest);
+  const targets = pushTargets(names, branch);
+  const hit = targets.length ? targets.find((t) => branchMatches(t, protectedBranches)) : onProtected;
+  if (hit) return { decision: 'deny', rule: { id: 'protected-push', reason: `Pushing to protected branch "${hit}" (SCM-001). Push a feature branch and open a merge request.` } };
+  const why = flags.some((f) => /^--force-(with-lease|if-includes)$/.test(f)) && foreignCommitsReason(repoDir, names, branch);
+  return why ? { decision: 'ask', rule: { id: 'foreign-force-push', reason: `${why[0].toUpperCase()}${why.slice(1)} (AGT-008). Only rewrite branches you own` } } : null;
+}
+
+// Only commands that really run count. Commands that tamper.mjs understands are checked by their parsed form: by the
+// rules with "check", and by the rules that list them in "commands". The regexes of all rules decide for opaque text:
+// unknown commands, interpreter code, and text that could not be parsed.
 // options.kubeContext: string | null to skip the kubectl lookup (tests); omitted = ask kubectl.
 export function evaluate(command, policy, options = {}) {
   const { cwd } = options;
-  const segments = command.split(/&&|\|\||;|\n/).map((s) => s.trim()).filter(Boolean);
-  const normalized = segments.map((s) => normalizeGit(s)?.normalized).filter(Boolean);
-  const parts = [command, ...segments, ...normalized];
   const protectedBranches = policy.protected_branches;
   const kube = policy.kube || { local_context_patterns: [], prod_context_patterns: [], local_relaxed_rules: [] };
   const matchAny = (s, pats) => pats.some((p) => new RegExp(p, 'i').test(s));
-  let defaultCtx; // resolved lazily, once per command
-  const localSegments = new Set();
-
-  let ask = null; // the first reason to ask; a later deny still wins
-
-  // Protected-branch rules (SCM-001, AGT-008). Track "cd <dir>" so branch checks use the right repo.
-  let effCwd = cwd;
-  for (const seg of segments) {
-    const cd = seg.match(/^(?:cd|pushd|Set-Location|sl)\s+(.+)$/i);
-    if (cd) { effCwd = path.resolve(effCwd || process.cwd(), unquote(cd[1].trim())); continue; }
-
-    // Context-aware cluster rules (D14): prod denied for any command; local clusters are a sandbox.
-    if (/\b(kubectl|helm)\b/i.test(seg)) {
-      const flag = seg.match(/--(?:kube-)?context[= ](\S+)/i);
-      let ctx = flag ? unquote(flag[1]) : undefined;
-      if (ctx === undefined) {
-        if (defaultCtx === undefined) defaultCtx = 'kubeContext' in options ? options.kubeContext : currentKubeContext();
-        ctx = defaultCtx;
-      }
-      if (ctx && matchAny(ctx, kube.prod_context_patterns)) {
-        return { decision: 'deny', rule: { id: 'kube-prod', reason: `Cluster context "${ctx}" is production; agents never act on production contexts` } };
-      }
-      if (ctx && matchAny(ctx, kube.local_context_patterns)) localSegments.add(seg);
-    }
-
-    const g = normalizeGit(seg);
-    if (!g) continue;
-    const repoDir = g.dir ? path.resolve(effCwd || process.cwd(), g.dir) : effCwd;
-    if (g.sub === 'push') {
-      const branch = currentBranch(repoDir);
-      const targets = pushTargets(g.rest, branch);
-      const hit = targets.length
-        ? targets.find((t) => branchMatches(t, protectedBranches))
-        : branch && branchMatches(branch, protectedBranches) && branch;
-      if (hit) return { decision: 'deny', rule: { id: 'protected-push', reason: `Pushing to protected branch "${hit}" (SCM-001). Push a feature branch and open a merge request.` } };
-      if (/--force-with-lease\b|--force-if-includes\b/.test(g.rest)) {
-        const why = foreignCommitsReason(repoDir, g.rest, branch);
-        if (why) ask ??= { decision: 'ask', rule: { id: 'foreign-force-push', reason: `${why[0].toUpperCase()}${why.slice(1)} (AGT-008). Only rewrite branches you own` } };
-      }
-    }
-    if (g.sub === 'commit') {
-      const branch = currentBranch(repoDir);
-      if (branch && branchMatches(branch, protectedBranches)) {
-        ask ??= { decision: 'ask', rule: { id: 'protected-commit', reason: `Committing directly on protected branch "${branch}" (AGT-008). Prefer a feature branch.` } };
-      }
-    }
-  }
-
-  // Rules relaxed on local clusters are only tested against segments that do not target one.
-  const relaxed = new Set(kube.local_relaxed_rules);
-  const nonLocalParts = segments.filter((s) => !localSegments.has(s));
   const shell = parseShell(command);
   const ctx = { cwd, home: os.homedir(), protectedFiles: policy.protected_files.home_relative };
+  let defaultCtx; // resolved lazily, once per command
+  let deny = null, ask = null; // the first reason of each; deny wins
+  const found = (r) => { if (r?.decision === 'deny') deny ??= r; else if (r) ask ??= r; };
+  const texts = []; // { text, local }: opaque text for the regexes; local = it targets a local cluster
+
+  const scanText = (text, dir) => {
+    const segments = text.split(/&&|\|\||;|\n/).map((s) => s.trim()).filter(Boolean);
+    const scanned = segments.map((seg) => {
+      let local = false;
+      // Context-aware cluster rules (D14): prod denied for any command; local clusters are a sandbox.
+      if (/(^|[\s"'`(/])(kubectl|helm)(\.exe)?\s+\S/i.test(seg)) {
+        const flag = seg.match(/--(?:kube-)?context[= ](\S+)/i);
+        let context = flag ? unquote(flag[1]) : undefined;
+        if (context === undefined) {
+          if (defaultCtx === undefined) defaultCtx = 'kubeContext' in options ? options.kubeContext : currentKubeContext();
+          context = defaultCtx;
+        }
+        if (context && matchAny(context, kube.prod_context_patterns)) {
+          found({ decision: 'deny', rule: { id: 'kube-prod', reason: `Cluster context "${context}" is production; agents never act on production contexts` } });
+        }
+        local = Boolean(context) && matchAny(context, kube.local_context_patterns);
+      }
+      for (const part of seg.split(/(?=\bgit\s)/i)) {
+        const g = gitInText(part);
+        if (g) found(checkGit(g, dir, protectedBranches));
+      }
+      return { text: seg, local };
+    });
+    texts.push({ text, local: scanned.some((s) => s.local) }, ...scanned);
+  };
+
+  followDirs(shell.commands, ctx, (c, dir) => {
+    if (c.verb === 'git') found(checkGit(gitSubcommand(c.args), dir, protectedBranches));
+    for (const text of c.opaque) scanText(text, dir);
+  });
+  for (const text of shell.unparsed) scanText(text, cwd);
+
+  const relaxed = new Set(kube.local_relaxed_rules); // not applied to local clusters
   for (const r of policy.compiled) {
-    if (r.check) { // structural rule: the regex only decides for text that could not be parsed
-      const hit = shell.opaque.some((t) => r.re.test(t)) ? { decision: r.action } : TAMPER_CHECKS[r.check](shell.commands, ctx);
-      if (hit?.decision === 'deny') return { decision: 'deny', rule: r };
-      if (hit) ask ??= { decision: 'ask', rule: { ...r, ...hit } };
-      continue;
-    }
-    const candidates = relaxed.has(r.id) && localSegments.size ? nonLocalParts : parts;
-    if (!candidates.some((p) => r.re.test(p))) continue;
-    if (r.action === 'deny') return { decision: 'deny', rule: r };
-    ask ??= { decision: 'ask', rule: r };
+    if (texts.some((t) => !(t.local && relaxed.has(r.id)) && r.re.test(t.text))) found({ decision: r.action, rule: r });
+    else if (r.check) {
+      const hit = TAMPER_CHECKS[r.check](shell.commands, ctx);
+      if (hit) found({ decision: hit.decision, rule: { ...r, ...hit } });
+    } else if (r.commands && shell.commands.some((c) => r.commands.includes(c.verb) && r.re.test(commandText(c)))) found({ decision: r.action, rule: r });
   }
-  return ask || { decision: 'allow' };
+  return deny || ask || { decision: 'allow' };
 }
 
 export function evaluateFileWrite(filePath, policy, home = os.homedir()) {

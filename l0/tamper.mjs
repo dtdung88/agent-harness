@@ -1,5 +1,5 @@
-// Structural checks for the rules with "check" in policy.json: find out what a command does, so that reading or
-// mentioning a protected setting stays free. Used by guard.mjs.
+// Shell parsing for guard.mjs (and for scripts/guards/guard.mjs of a project), and the structural checks for the rules with "check" in policy.json: find out which
+// commands really run and what they do, so that reading or mentioning something stays free.
 //
 // This is not a full shell. Only commands known to treat their arguments as data are exempt from text matching.
 // Everything else (unknown commands, code for an interpreter, text that cannot be parsed) is returned as "opaque",
@@ -9,7 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 // ---------------------------------------------------------------- parsing
-const newCommand = () => ({ env: [], words: [], writes: [], stdin: [] });
+// from: the command whose output is piped into this one. scope: the subshell it runs in; a "cd" inside stays there.
+const newCommand = () => ({ env: [], words: [], writes: [], reads: [], stdin: [], from: null, scope: null });
 
 // Index just after the ")" that closes a substitution starting at i (the first character inside it).
 function closeParen(s, i) {
@@ -44,6 +45,7 @@ function tokenize(s, out) {
     if (redirect === 'write') cmd.writes.push(word);
     else if (redirect === 'dup') { if (!/^(\d+|-)$/.test(word)) cmd.writes.push(word); }
     else if (redirect === 'herestring') cmd.stdin.push(word);
+    else if (redirect === 'read') cmd.reads.push(word);
     else if (redirect?.heredoc) heredocs.push({ cmd, delimiter: word, raw: quoted, strip: redirect.strip });
     else if (redirect === null) {
       const m = !cmd.words.length && word.match(/^([A-Za-z_]\w*)\+?=([\s\S]*)$/);
@@ -51,10 +53,11 @@ function tokenize(s, out) {
     }
     word = null; quoted = false; redirect = null;
   };
-  const endCommand = () => {
+  const endCommand = (piped = false) => {
     endWord();
-    if (cmd.words.length || cmd.env.length || cmd.writes.length) out.commands.push(cmd);
+    if (cmd.words.length || cmd.env.length || cmd.writes.length) out.commands.push(Object.assign(cmd, { scope: out.scope }));
     cmd = newCommand(); redirect = null;
+    if (piped) cmd.from = out.commands.at(-1) ?? null;
   };
   while (i < s.length) {
     const c = s[i];
@@ -109,15 +112,23 @@ function tokenize(s, out) {
         parseInto(s.slice(i + 1, end - 1), out);
         i = end; redirect = null;
       }
-    } else if (';|&()'.includes(c)) { endCommand(); i++; }
+    } else if (';|&()'.includes(c)) {
+      const op = s.slice(i).match(/^(?:\|\||&&|\|&|.)/)[0];
+      endCommand(op === '|' || op === '|&');
+      if (op === '(') out.scope = { parent: out.scope };
+      if (op === ')') out.scope = out.scope.parent ?? out.scope;
+      i += op.length;
+    }
     else { add(c); i++; }
   }
   endCommand();
 }
 
 function parseInto(text, out) {
-  const before = out.commands.length;
-  try { tokenize(text, out); } catch { out.commands.length = before; out.opaque.push(text); }
+  const before = out.commands.length, scope = out.scope;
+  out.scope = { parent: scope };
+  try { tokenize(text, out); } catch { out.commands.length = before; out.unparsed.push(text); }
+  out.scope = scope;
 }
 
 const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time']);
@@ -135,18 +146,42 @@ const READS = new Set(['cat', 'head', 'tail', 'less', 'more', 'bat', 'grep', 'eg
   'sort', 'uniq', 'cut', 'tr', 'nl', 'tac', 'column', 'diff', 'cmp', 'comm', 'echo', 'printf', 'test', '[', '[[', 'true', 'false', ':', 'jq', 'yq',
   'which', 'type', 'readlink', 'realpath', 'dirname', 'basename', 'du', 'sha256sum', 'md5sum', 'xxd', 'od', 'strings', 'gh', 'get-content', 'gc',
   'select-string', 'sls', 'write-output', 'write-host', 'test-path', 'get-childitem', 'gci', 'dir']);
+const RUNS_TEXT = new Set(['eval', 'iex', 'invoke-expression']);
+const SOURCES = new Set(['.', 'source']);
+const DOWNLOADS = new Set(['curl', 'wget', 'iwr', 'invoke-webrequest']);
 const CHANGES_DIR = new Set(['cd', 'pushd', 'set-location', 'sl']);
 const SETS_VARS = new Set(['export', 'declare', 'typeset', 'readonly', 'local', 'set', 'setx', 'set-item']);
-const STRUCTURED = new Set([...WRITES_ALL_ARGS, ...WRITES_LAST_ARG, ...READS, ...CHANGES_DIR, ...SETS_VARS, ...SHELLS, 'git', 'sed', 'dd', 'find']);
+const SYNTAX = ['for', 'select', 'done', 'fi', 'esac', '}']; // "for x in <words>": the words are data until something runs "$x"
+const STRUCTURED = new Set([...SYNTAX, ...WRITES_ALL_ARGS, ...WRITES_LAST_ARG, ...READS, ...CHANGES_DIR, ...SETS_VARS, ...SHELLS, 'git', 'sed', 'dd', 'find']);
 const GIT_RUNS_COMMANDS = new Set(['submodule', 'rebase', 'bisect', 'filter-branch', 'for-each-repo', 'difftool', 'mergetool']);
 const SHELL_STARTUP_FILE = /(^|[\\/])\.?(bashrc|bash_profile|bash_login|bash_aliases|profile|zshrc|zshenv|zprofile|envrc|config\.fish)$/;
 
+const PRINTS = new Set(['echo', 'printf', 'write-output', 'write-host']);
+// Text that a command prints or passes on: 'echo "DROP TABLE x"', "cat <<EOF".
+const literals = ({ verb, args, stdin }) => [...(PRINTS.has(verb) ? args : []), ...stdin];
+// ... and what arrives through a pipe: 'echo "DROP TABLE x" | tee log | psql'.
+function pipedText({ from }) {
+  const found = [];
+  for (let c = from, n = 0; c && n < 20; c = c.from, n++) found.unshift(...literals(resolveVerb(c)));
+  return found;
+}
+
+const readsScriptFromStdin = (args) => !args.some((a) => !a.startsWith('-')) || args.some((a) => /^-[a-z]*s$/.test(a) || a === '/dev/stdin');
+
+// A parsed command as one line, for the regex of a rule that lists the command in "commands".
+export const commandText = ({ verb, args, reads }) => [verb, ...args, ...reads].join(' ');
+
 // Text of a command that has to be matched by the broad regex, because its arguments may be run or kept for later.
-function opaqueText({ verb, args, words, stdin, writes }, whole) {
-  const text = [...words, ...stdin].join('\n').replace(/\n/g, ' ');
+function opaqueText(cmd, whole) {
+  const { verb, args, words, stdin, writes, reads } = cmd;
+  const text = [...words, ...reads, ...stdin, ...pipedText(cmd)].join('\n').replace(/\n/g, ' ');
   if (verb === null) return [];
-  if (INTERPRETERS.test(verb)) return [...stdin, ...args.filter((_, i) => /^(-\w*[cepr]|--eval|--print)$/.test(args[i - 1] ?? ''))];
-  if (SHELLS.has(verb)) return stdin.length || args.some((a) => !a.startsWith('-')) ? [] : [whole]; // reads its script from a pipe
+  if (INTERPRETERS.test(verb)) {
+    const code = args.filter((a, i) => /^(-\w*[cepr]|--eval|--print)$/.test(args[i - 1] ?? '') || /^-.*[\s(]/.test(a)); // -c "code", -c"code"
+    return [...stdin, ...code, ...(args.some((a) => !a.startsWith('-')) ? [] : pipedText(cmd))];
+  }
+  if (SHELLS.has(verb)) return !stdin.length && readsScriptFromStdin(args) ? [whole] : [];
+  if ((RUNS_TEXT.has(verb) || SOURCES.has(verb)) && !args.length) return [whole]; // "... | iex", "source <(...)"
   if (/^\$env:/.test(verb)) return [];
   if (verb.startsWith('$')) return [whole]; // the command itself comes from a variable
   if (!STRUCTURED.has(verb) || (verb === 'printf' && args[0] === '-v')) return [text];
@@ -174,25 +209,52 @@ function resolveVerb(cmd) {
   }
 }
 
+// A command given as arguments: "find . -exec rm {} +", "python3 -m twine upload x".
+function argumentCommands({ verb, args, scope }) {
+  const found = [];
+  if (verb === 'find') {
+    args.forEach((a, i) => {
+      if (!/^-(exec|execdir|ok|okdir)$/.test(a)) return;
+      const rest = args.slice(i + 1), end = rest.findIndex((x) => x === ';' || x === '+');
+      found.push(end < 0 ? rest : rest.slice(0, end));
+    });
+  }
+  if (/^python/.test(verb ?? '') && args.includes('-m')) found.push(args.slice(args.indexOf('-m') + 1));
+  return found.map((words) => resolveVerb({ ...newCommand(), words, scope })).flatMap((c) => [c, ...argumentCommands(c)]);
+}
+
+const samePath = (a, b) => path.normalize(a) === path.normalize(b);
+
 // Flat list of simple commands in execution order, including those inside "bash -c", eval and substitutions.
-export function parseShell(text, depth = 0) {
-  const raw = { commands: [], opaque: [] };
+// Each command carries its own opaque text; "opaque" also holds the text that could not be parsed ("unparsed").
+export function parseShell(text, depth = 0, scope = null) {
+  const raw = { commands: [], unparsed: [], scope };
   parseInto(text, raw);
-  const result = { commands: [], opaque: raw.opaque };
-  for (const cmd of raw.commands.map(resolveVerb)) {
+  const result = { commands: [], unparsed: raw.unparsed };
+  const files = []; // written from literal text in this command line; they may be run further on
+  for (const cmd of raw.commands.map(resolveVerb).flatMap((c) => [c, ...argumentCommands(c)])) {
     result.commands.push(cmd);
+    cmd.opaque = [];
     const nested = [];
+    for (const f of files.filter(({ names }) => [...cmd.words, ...cmd.reads].some((w) => names.some((n) => samePath(w, n))))) {
+      if (SHELLS.has(cmd.verb) || SOURCES.has(cmd.verb) || f.names.some((n) => samePath(n, cmd.words[0] ?? ''))) nested.push(f.text);
+      else if (!STRUCTURED.has(cmd.verb) && !INTERPRETERS.test(cmd.verb ?? '')) cmd.opaque.push(f.text.replace(/\n/g, ' '));
+    }
+    const names = [...cmd.writes, ...(cmd.verb === 'tee' ? writtenPaths('tee', cmd.args) : [])];
+    if (names.length) files.push({ names, text: [...pipedText(cmd), ...literals(cmd)].join('\n') });
     const codeAfter = (re) => cmd.args.filter((_, i) => i > 0 && re.test(cmd.args[i - 1]));
     if (SHELLS.has(cmd.verb)) nested.push(...codeAfter(/^(-\w*c|-command|\/c)$/i), ...cmd.stdin);
-    if (cmd.verb === 'eval' || cmd.verb === 'iex' || cmd.verb === 'invoke-expression') nested.push(cmd.args.join(' '));
-    result.opaque.push(...opaqueText(cmd, text));
+    if (RUNS_TEXT.has(cmd.verb)) nested.push(cmd.args.join(' '));
+    cmd.opaque.push(...opaqueText(cmd, text));
     for (const code of nested) {
-      if (depth >= 5) { result.opaque.push(code); continue; }
-      const inner = parseShell(code, depth + 1);
+      if (depth >= 5) { cmd.opaque.push(code); continue; }
+      const inner = parseShell(code, depth + 1, cmd.scope);
+      if (inner.commands.some((c) => c.verb?.startsWith('$'))) cmd.opaque.push(text); // the variable was set out here
       result.commands.push(...inner.commands);
-      result.opaque.push(...inner.opaque);
+      result.unparsed.push(...inner.unparsed);
     }
   }
+  result.opaque = [...result.commands.flatMap((c) => c.opaque), ...result.unparsed];
   return result;
 }
 
@@ -259,14 +321,23 @@ function resolvePath(p, cwd, home) {
   return path.resolve(cwd, expanded).replace(/\\/g, '/');
 }
 
-// Calls visit(command, writtenPaths, resolve) for every command, following "cd".
-function walk(commands, { cwd, home }, visit) {
-  let dir = cwd || process.cwd();
+// Calls visit(command, dir) for every command, following "cd" within its subshell. dir is cwd until the first "cd".
+export function followDirs(commands, { cwd, home }, visit) {
+  const dirs = new Map();
+  const dirOf = (scope) => { for (let s = scope; s; s = s.parent) if (dirs.has(s)) return dirs.get(s); return cwd; };
   for (const c of commands) {
-    if (CHANGES_DIR.has(c.verb)) { dir = resolvePath(c.args.find((a) => !a.startsWith('-')) ?? '~', dir, home); continue; }
-    const resolve = (p) => resolvePath(p, dir, home);
-    visit(c, [...c.writes, ...writtenPaths(c.verb, c.args)].map(resolve), resolve);
+    const dir = dirOf(c.scope);
+    if (CHANGES_DIR.has(c.verb)) dirs.set(c.scope, resolvePath(c.args.find((a) => !a.startsWith('-')) ?? '~', dir || process.cwd(), home));
+    else visit(c, dir);
   }
+}
+
+// Calls visit(command, writtenPaths, resolve) for every command.
+function walk(commands, ctx, visit) {
+  followDirs(commands, ctx, (c, dir) => {
+    const resolve = (p) => resolvePath(p, dir || process.cwd(), ctx.home);
+    visit(c, [...c.writes, ...writtenPaths(c.verb, c.args)].map(resolve), resolve);
+  });
 }
 
 // ---------------------------------------------------------------- git configuration
@@ -318,17 +389,54 @@ const NO_L0_HOOK = new Set(['add', 'archive', 'blame', 'branch', 'cat-file', 'ch
   'update-ref', 'version', 'worktree']);
 const GIT_VALUE_OPTS = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix']);
 
-// "git -C dir -c k=v push origin x" → sub "push", rest ["origin", "x"], overrides ["k=v"]
-function gitSubcommand(args) {
-  const overrides = [];
+// "git -C dir -c k=v push origin x" → sub "push", rest ["origin", "x"], dirs ["dir"], overrides ["k=v"]
+export function gitSubcommand(args) {
+  const overrides = [], dirs = [];
   let i = 0;
   for (; i < args.length && args[i].startsWith('-'); i++) {
     if (args[i] === '-c' || args[i] === '--config-env') overrides.push(args[++i] ?? '');
     else if (args[i].startsWith('--config-env=')) overrides.push(args[i].slice('--config-env='.length));
+    else if (args[i] === '-C') dirs.push(args[++i] ?? '');
     else if (GIT_VALUE_OPTS.has(args[i])) i++;
   }
-  return { sub: args[i], rest: args.slice(i + 1), overrides };
+  return { sub: args[i], rest: args.slice(i + 1), dirs, overrides };
 }
+
+// Options of a git subcommand that take a value: [short, short with an optional attached value, long].
+const OPTIONS = {
+  commit: ['mFcCt', 'Su', ['message', 'file', 'author', 'date', 'template', 'reuse-message', 'reedit-message', 'fixup', 'squash', 'cleanup', 'trailer', 'pathspec-from-file']],
+  merge: ['mFsX', 'S', ['message', 'file', 'strategy', 'strategy-option', 'cleanup', 'into-name']],
+  rebase: ['xsX', 'S', ['exec', 'strategy', 'strategy-option', 'onto']],
+  push: ['o', '', ['push-option', 'repo', 'receive-pack', 'exec']],
+};
+
+// "-am msg --amend -- f" → flags ["-a", "-m", "--amend"], names ["f"]. Values are neither, so a message cannot look like a flag.
+export function gitOptions(sub, args) {
+  const [short, attached, long] = OPTIONS[sub] ?? ['', '', []];
+  const flags = [], names = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') { names.push(...args.slice(i + 1)); break; }
+    if (a.startsWith('--')) {
+      flags.push(a.split('=')[0]);
+      if (long.includes(a.slice(2))) i++;
+    } else if (a.startsWith('-') && a.length > 1) {
+      for (let j = 1; j < a.length; j++) {
+        flags.push(`-${a[j]}`);
+        if (short.includes(a[j]) && j === a.length - 1) i++;
+        if ((short + attached).includes(a[j])) break;
+      }
+    } else names.push(a);
+  }
+  return { flags, names };
+}
+
+// True when a git command that really runs matches test(sub, { flags, names }).
+const anyGit = (commands, test) => commands.some((c) => {
+  if (c.verb !== 'git') return false;
+  const { sub, rest } = gitSubcommand(c.args);
+  return test(sub, gitOptions(sub, rest));
+});
 
 function gitDecision(args, env) {
   const { sub, rest, overrides } = gitSubcommand(args);
@@ -376,13 +484,29 @@ export const TAMPER_CHECKS = {
   },
   // A push leaves the machine (D14). A dry run changes nothing.
   'git-push'(commands) {
-    const pushes = commands.some((c) => {
-      if (c.verb !== 'git') return false;
-      const { sub, rest } = gitSubcommand(c.args);
-      const pushing = sub === 'push' || sub === 'send-pack' || (sub === 'subtree' && rest.includes('push'));
-      return pushing && !rest.some((a) => a === '--dry-run' || a === '-n');
-    });
+    const pushes = anyGit(commands, (sub, { flags, names }) => (sub === 'push' || sub === 'send-pack' || (sub === 'subtree' && names.includes('push')))
+      && !flags.some((f) => f === '--dry-run' || f === '-n'));
     return pushes ? { decision: 'ask' } : null;
+  },
+  'pipe-to-shell'(commands) { // "curl ... | sudo bash"; the pipe may pass through other commands
+    const downloads = ({ from }) => {
+      for (let c = from, n = 0; c && n < 20; c = c.from, n++) if (DOWNLOADS.has(resolveVerb(c).verb)) return true;
+      return false;
+    };
+    const runsStdin = ({ verb, args }) => (SHELLS.has(verb) && readsScriptFromStdin(args)) || (RUNS_TEXT.has(verb) && !args.length);
+    return commands.some((c) => runsStdin(c) && downloads(c)) ? { decision: 'deny' } : null;
+  },
+  'no-verify'(commands) { // git accepts an abbreviated long option; -n means something else outside "commit"
+    const bypass = anyGit(commands, (sub, { flags }) => /^(commit|push|merge|rebase|am)$/.test(sub)
+      && flags.some((f) => /^--no-veri(f|fy)?$/.test(f) || (f === '-n' && sub === 'commit')));
+    return bypass ? { decision: 'deny' } : null;
+  },
+  'force-push'(commands) {
+    const force = anyGit(commands, (sub, { flags, names }) => sub === 'push' && (flags.some((f) => f === '--force' || f === '-f') || names.some((n) => n.startsWith('+'))));
+    return force ? { decision: 'deny' } : null;
+  },
+  'push-all'(commands) {
+    return anyGit(commands, (sub, { flags }) => sub === 'push' && flags.some((f) => f === '--all' || f === '--mirror')) ? { decision: 'deny' } : null;
   },
   'harness-tamper'(commands, ctx) {
     let hit = false;

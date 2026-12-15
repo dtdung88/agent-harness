@@ -7,13 +7,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, loadHarness, compileRules } from '../lib/harness.mjs';
+import { commandText, parseShell, TAMPER_CHECKS } from '../../l0/tamper.mjs';
 
 export function evaluate(command, rules) {
-  // Split compound commands to catch "a && b", "a; b", "a | b", but also test the full string (for rules like pipe-to-shell).
-  const parts = [command, ...command.split(/&&|\|\||;|\n/).map((s) => s.trim()).filter(Boolean)];
+  // Only commands that really run count, not text that mentions them. The regexes decide for opaque text: unknown
+  // commands, interpreter code, and text that could not be parsed.
+  const shell = parseShell(command);
+  const texts = shell.opaque.flatMap((t) => [t, ...t.split(/&&|\|\||;|\n/).map((s) => s.trim()).filter(Boolean)]);
+  const matches = (r) => texts.some((t) => r.re.test(t))
+    || (r.check && TAMPER_CHECKS[r.check](shell.commands))
+    || (r.commands && shell.commands.some((c) => r.commands.includes(c.verb) && r.re.test(commandText(c))));
   let ask = null;
   for (const r of rules) {
-    if (!parts.some((p) => r.re.test(p))) continue;
+    if (!matches(r)) continue;
     if (r.action === 'deny') return { decision: 'deny', rule: r };
     ask ??= { decision: 'ask', rule: r };
   }
