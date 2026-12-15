@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadLocalPolicy } from './guard.mjs';
+import { isExpired, L0_HOOKS, loadLocalPolicy, skippedL0Hooks } from './guard.mjs';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -44,6 +44,13 @@ const END = '<!-- agent-harness:L0:end -->';
 const HOOK_NAMES = ['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit',
   'prepare-commit-msg', 'commit-msg', 'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'pre-push',
   'post-rewrite', 'pre-auto-gc', 'push-to-checkout', 'post-index-change', 'reference-transaction', 'sendemail-validate'];
+
+// Git >= 2.54 runs these from the global config, also where a repository sets its own core.hooksPath (D16); older
+// git ignores them. Without the test, a deleted ~/.agent-harness would block every commit.
+const DISPATCH = `'${fwd(path.join(HOOKS, '_dispatch.sh')).replace(/'/g, "'\\''")}'`;
+const CONFIG_HOOKS = Object.keys(L0_HOOKS).map((event) => ({
+  event, section: `hook.agent-harness-${event}`, command: `! test -x ${DISPATCH} || ${DISPATCH} --checks-only ${event} "$@"`,
+}));
 
 const gitEnv = { ...process.env, ...(opt('--home') && { GIT_CONFIG_GLOBAL: path.join(HOME, '.gitconfig') }) };
 const git = (...a) => spawnSync('git', a, { encoding: 'utf8', env: gitEnv });
@@ -104,7 +111,7 @@ function planInstall() {
   } else {
     const carried = legacyAllowlist();
     const content = {
-      $comment: 'Your own L0 settings; the installer never overwrites this file. allowed_remote_prefixes: remotes (host/path) where personal agents may work without asking, e.g. "github.com/<your-account>/". Never list employer infrastructure here.',
+      $comment: 'Your own L0 settings; the installer never overwrites this file. allowed_remote_prefixes: remotes (host/path) where personal agents may work without asking, e.g. "github.com/<your-account>/". Never list employer infrastructure here. protected_push_exemptions (optional): repositories where you push straight to a protected branch, e.g. [{ "remote": "github.com/<your-account>/<repo>", "branches": ["main"], "reason": "docs only", "expires": "2027-12-31" }]; fast-forward pushes by you only, "expires" is optional.',
       allowed_remote_prefixes: carried,
     };
     step(`Create ${LOCAL}`, `your settings, created once; allowed remotes carried over from policy.json: ${carried.join(', ') || '(none)'}`, () => {
@@ -135,6 +142,16 @@ function planInstall() {
   }
   step('Set git global core.hooksPath', `${cur || '(unset)'}  →  ${fwd(HOOKS)}`,
     () => { const r = git('config', '--global', 'core.hooksPath', fwd(HOOKS)); if (r.status) throw new Error(r.stderr); });
+
+  // 2b. The same checks as config-based hooks; after the files they call
+  step('Register the L0 checks as git config hooks', `${CONFIG_HOOKS.map((c) => c.section).join(', ')}\nused by git >= 2.54, ignored by older versions`, () => {
+    for (const { event, section, command } of CONFIG_HOOKS) {
+      for (const [key, value] of [['command', command], ['event', event]]) {
+        const r = git('config', '--global', '--replace-all', `${section}.${key}`, value);
+        if (r.status) throw new Error(r.stderr);
+      }
+    }
+  });
 
   // 3. Claude user settings (merge, never replace)
   const s = readJson(CLAUDE_SETTINGS, {});
@@ -194,6 +211,10 @@ function planUninstall() {
   if (cur && path.resolve(cur) === path.resolve(st.hooksPath)) {
     step('Unset git global core.hooksPath', cur, () => git('config', '--global', '--unset', 'core.hooksPath'));
   }
+  const registered = CONFIG_HOOKS.map((c) => c.section).filter((s) => git('config', '--global', '--get', `${s}.command`).status === 0);
+  if (registered.length) {
+    step('Remove the L0 config hooks', registered.join(', '), () => { for (const s of registered) git('config', '--global', '--remove-section', s); });
+  }
   if (fs.existsSync(CLAUDE_SETTINGS)) {
     step(`Remove L0 entries from ${CLAUDE_SETTINGS}`, `hooks containing "${MARK}"; permissions.deny ${JSON.stringify(st.addedDeny)}`, () => {
       const s = readJson(CLAUDE_SETTINGS, {});
@@ -231,7 +252,10 @@ function doctor() {
   const st = readJson(STATE, null);
   check(!!st, `L0 installed${st ? ` (v${st.version}, ${st.installedAt})` : ''}`, 'run: node l0/install.mjs --apply');
   const hp = git('config', '--global', '--get', 'core.hooksPath').stdout.trim();
-  check(hp && path.resolve(hp) === path.resolve(HOOKS), `global core.hooksPath → ${hp || '(unset)'}`);
+  const hooksOk = hp && path.resolve(hp) === path.resolve(HOOKS);
+  check(hooksOk, `global core.hooksPath → ${hp || '(unset)'}`);
+  const registered = CONFIG_HOOKS.every((c) => git('config', '--global', '--get', `${c.section}.command`).stdout.trim() === c.command);
+  check(registered, `L0 config hooks registered (used by git >= 2.54; this is ${git('--version').stdout.trim().replace('git version ', '')})`, 're-run installer');
   const s = readJson(CLAUDE_SETTINGS, {});
   check(JSON.stringify(s.hooks?.PreToolUse || []).includes(MARK), 'Claude PreToolUse guard hook');
   check(JSON.stringify(s.hooks?.SessionStart || []).includes(MARK), 'Claude SessionStart boundary hook');
@@ -243,15 +267,13 @@ function doctor() {
   const allow = local.allowed_remote_prefixes;
   check(allow.length > 0, `personal remote allowlist (${allow.length} entries)`,
     fs.existsSync(LOCAL) ? `edit ${fwd(LOCAL)} > allowed_remote_prefixes` : 'run: node l0/install.mjs --apply');
-  const override = spawnSync('git', ['config', '--local', '--get', 'core.hooksPath'], { encoding: 'utf8', env: gitEnv });
-  if (override.status === 0) {
-    const dir = override.stdout.trim();
-    const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim();
-    const prePush = path.resolve(top, dir, 'pre-push');
-    const delegates = fs.existsSync(prePush) && fs.readFileSync(prePush, 'utf8').includes('.agent-harness/git-hooks/_dispatch.sh');
-    check(delegates, `this repo overrides core.hooksPath (${dir})${delegates ? ' and its pre-push delegates to L0' : ' — L0 git hooks do not run here'}`,
-      'make the repo pre-push hook call ~/.agent-harness/git-hooks/_dispatch.sh, or remove the override');
+  for (const e of local.protected_push_exemptions) {
+    const what = `${e.remote} [${e.branches.join(', ')}]: ${e.reason}`;
+    rows.push(isExpired(e) ? `⚠ direct push exemption expired on ${e.expires}, no longer used: ${what}` : `✓ direct push allowed for you (fast-forward only)${e.expires ? ` until ${e.expires}` : ''}: ${what}`);
   }
+  // A warning, not a failure: a project does not have to know about L0. Only useful when the global setting is right.
+  const skipped = hooksOk && skippedL0Hooks(process.cwd(), HOOKS, gitEnv);
+  if (skipped) rows.push(`⚠ this repository runs its git hooks from ${skipped.dir}, so these L0 hooks do not run here: ${skipped.list}. Nothing to change in the project; git >= 2.54 runs them there too`);
   console.log(rows.join('\n'));
   process.exit(rows.some((r) => r.startsWith('✗')) ? 1 : 0);
 }

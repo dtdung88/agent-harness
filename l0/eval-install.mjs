@@ -18,20 +18,22 @@ function newHome(name) {
   const home = path.join(tmp, name);
   const h = path.join(home, '.agent-harness');
   fs.mkdirSync(home);
-  const run = (...a) => {
-    const r = spawnSync(process.execPath, [INSTALLER, '--home', home, ...a], { encoding: 'utf8', env: GIT_ENV, cwd: tmp });
+  const env = { ...GIT_ENV, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') }; // never this machine's git config
+  const runIn = (cwd, ...a) => {
+    const r = spawnSync(process.execPath, [INSTALLER, '--home', home, ...a], { encoding: 'utf8', env, cwd });
     return { status: r.status, out: r.stdout + r.stderr };
   };
+  const run = (...a) => runIn(tmp, ...a);
   const apply = (label) => { const r = run('--apply'); check(r.status === 0, `${label}: --apply succeeds`, r.out); return r; };
   const file = (f) => path.join(h, f);
   const read = (f) => (fs.existsSync(file(f)) ? fs.readFileSync(file(f), 'utf8') : null);
   const write = (f, c) => { fs.mkdirSync(h, { recursive: true }); fs.writeFileSync(file(f), typeof c === 'string' ? c : JSON.stringify(c)); };
   // What the installed guard tells an agent that starts in a repository owned by example-user.
-  const session = () => {
-    const r = spawnSync(process.execPath, [file('guard.mjs'), '--session-start', 'claude'], { encoding: 'utf8', env: GIT_ENV, input: JSON.stringify({ cwd: repo }) });
-    return { status: r.status, asks: r.stdout.includes('not in the personal allowlist'), warns: r.stdout.includes('policy.local.json') };
+  const session = (cwd = repo) => {
+    const r = spawnSync(process.execPath, [file('guard.mjs'), '--session-start', 'claude'], { encoding: 'utf8', env, input: JSON.stringify({ cwd }) });
+    return { status: r.status, text: r.stdout, asks: r.stdout.includes('not in the personal allowlist'), warns: r.stdout.includes('policy.local.json') };
   };
-  return { home, run, apply, file, read, write, session };
+  return { home, env, run, runIn, apply, file, read, write, session };
 }
 
 const repo = path.join(tmp, 'repo');
@@ -101,6 +103,62 @@ for (const [name, content] of Object.entries({
   check(!s.asks && s.warns, 'unknown keys are reported and the known key still works', JSON.stringify(s));
   const r = spawnSync(process.execPath, [h.file('guard.mjs'), '--cmd', 'git push origin main'], { env: GIT_ENV, cwd: tmp });
   check(r.status === 2, 'local file cannot switch off managed rules');
+}
+
+{ // A repository with its own hooks directory switches the L0 git hooks off: warn, but never blame the project.
+  const h = newHome('hooks-override');
+  h.write(LOCAL, { allowed_remote_prefixes: [PREFIX] });
+  h.apply('install for hooks override');
+  const git = (dir, ...a) => { const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: h.env }); if (r.status) throw new Error(`git ${a.join(' ')}: ${r.stderr}`); };
+  const newRepo = (name) => { const dir = path.join(h.home, name); fs.mkdirSync(path.join(dir, 'sub'), { recursive: true }); git(dir, 'init', '-q'); return dir; };
+  const hook = (dir, name, text) => { const f = path.join(dir, '.githooks', name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `#!/bin/sh\n${text}\n`, { mode: 0o755 }); };
+  const DELEGATE = 'exec "$HOME/.agent-harness/git-hooks/_dispatch.sh" "$(basename "$0")" "$@"';
+  const EVENTS = ['pre-commit', 'commit-msg', 'pre-push'];
+  const reported = (t) => EVENTS.filter((n) => t.includes(`${n} (`)).join();
+  const doctor = (dir) => { const r = h.runIn(dir, '--doctor'); return { ...r, row: r.out.split('\n').find((l) => l.startsWith('⚠')) ?? '' }; };
+
+  // Git >= 2.54 runs the L0 hooks from the config, so there is nothing to warn about until they are switched off.
+  const configHooks = spawnSync('git', ['-C', newRepo('probe'), 'hook', 'list', 'pre-commit'], { encoding: 'utf8', env: h.env }).status === 0;
+  if (configHooks) {
+    const dir = newRepo('config-hooks');
+    git(dir, 'config', 'core.hooksPath', '.githooks');
+    check(h.session(dir).text === '' && doctor(dir).row === '', 'no warning when git runs the L0 hooks from the config', h.session(dir).text);
+    for (const n of EVENTS) git(dir, 'config', '--global', '--remove-section', `hook.agent-harness-${n}`);
+    check(h.runIn(dir, '--doctor').out.includes('✗ L0 config hooks registered'), 'doctor reports missing config hooks');
+  }
+  const ALL = EVENTS.join();
+
+  const plain = newRepo('plain');
+  const healthy = doctor(plain);
+  check(h.session(plain).text === '' && healthy.row === '', 'no warning when the L0 hooks are active', healthy.out);
+  check(h.session(tmp).text === '' && doctor(tmp).row === '', 'no warning outside a repository');
+
+  const own = newRepo('own-hooks');
+  hook(own, 'pre-commit', 'true');
+  git(own, 'config', 'core.hooksPath', '.githooks');
+  for (const dir of [own, path.join(own, 'sub')]) {
+    const at = path.relative(h.home, dir), s = h.session(dir), d = doctor(dir);
+    check(reported(s.text) === ALL && s.text.includes('.githooks'), `session start reports the override (${at})`, s.text);
+    check(reported(d.row) === ALL && d.row.includes('.githooks'), `doctor warns about the override (${at})`, d.out);
+    check(d.status === healthy.status && !/^✗.*\.githooks/m.test(d.out), `the override is not a doctor failure (${at})`, d.out);
+  }
+
+  const some = newRepo('some-delegate');
+  hook(some, 'pre-push', DELEGATE);
+  git(some, 'config', 'core.hooksPath', '.githooks');
+  check(reported(h.session(some).text) === 'pre-commit,commit-msg', 'only hooks that do not reach L0 are reported', h.session(some).text);
+  for (const n of ['pre-commit', 'commit-msg']) hook(some, n, DELEGATE);
+  check(h.session(some).text === '' && doctor(some).row === '', 'no warning when every hook reaches L0');
+
+  const wt = newRepo('worktree-config');
+  git(wt, 'config', 'extensions.worktreeConfig', 'true');
+  git(wt, 'config', '--worktree', 'core.hooksPath', '.githooks');
+  check(reported(h.session(wt).text) === ALL && reported(doctor(wt).row) === ALL, 'override in the worktree config is seen');
+
+  const inc = newRepo('conditional-include');
+  fs.writeFileSync(path.join(h.home, 'inc.cfg'), '[core]\n\thooksPath = /tmp/elsewhere\n');
+  git(inc, 'config', '--global', `includeIf.gitdir:${fs.realpathSync(inc)}/.path`, path.join(h.home, 'inc.cfg'));
+  check(reported(h.session(inc).text) === ALL && reported(doctor(inc).row) === ALL, 'override through a conditional include is seen');
 }
 
 { // Uninstall keeps a copy.

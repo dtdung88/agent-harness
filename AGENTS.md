@@ -40,6 +40,7 @@ Run a single command: `node scripts/verify.mjs`. It runs:
 - `node evals/eval-guard.mjs`
 - `node l0/eval-guard.mjs`
 - `node l0/eval-install.mjs`
+- `node l0/eval-hooks.mjs`
 - `gitleaks detect --no-banner --redact --source .` _(optional)_
 - `npm ci --ignore-scripts`
 - `npm run lint --if-present`
@@ -52,7 +53,7 @@ Run a single command: `node scripts/verify.mjs`. It runs:
 
 - Recursive delete of root/home (`rm-root`)
 - Downloading and executing a remote script (`pipe-to-shell`)
-- Rewriting remote history (`force-push`)
+- Unsafe force push; on your own branch use --force-with-lease (`force-push`)
 - Bypassing security git hooks (`no-verify`)
 - Agents must not act on production contexts (`kube-prod`)
 - Destroying infrastructure (`tf-destroy`)

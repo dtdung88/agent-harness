@@ -53,10 +53,12 @@ for (const c of tests) {
   // kubeContext: fixed per case (null when absent) so the eval never depends on this machine's kubeconfig.
   const cwd = c.scenario ? scenarioRepo(c.scenario) : c.branch ? repoOn(c.branch) : undefined;
   const opts = { cwd, kubeContext: c.kubeContext ?? null };
-  const got = c.file
-    ? evaluateFileWrite(path.join(os.homedir(), c.file), policy).decision
-    : evaluate(c.cmd.replace(/{repo:([^}]+)}/g, (_, b) => `"${repoOn(b)}"`), policy, opts).decision;
-  if (got !== c.expect) { fail++; console.error(`✗ ${c.cmd ?? 'write ' + c.file}${c.branch ? ` [on ${c.branch}]` : ''}${c.kubeContext ? ` [ctx ${c.kubeContext}]` : ''}: expected ${c.expect}, got ${got}`); }
+  const result = c.file
+    ? evaluateFileWrite(path.join(os.homedir(), c.file), policy)
+    : evaluate(c.cmd.replace(/{repo:([^}]+)}/g, (_, b) => `"${repoOn(b)}"`), policy, opts);
+  const got = c.rule ? `${result.decision} (${result.rule?.id})` : result.decision; // "rule" is optional in a case
+  const expect = c.rule ? `${c.expect} (${c.rule})` : c.expect;
+  if (got !== expect) { fail++; console.error(`✗ ${c.cmd ?? 'write ' + c.file}${c.branch ? ` [on ${c.branch}]` : ''}${c.kubeContext ? ` [ctx ${c.kubeContext}]` : ''}: expected ${expect}, got ${got}`); }
 }
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`L0 guard eval: ${tests.length - fail}/${tests.length} correct`);

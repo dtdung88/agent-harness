@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Draft for review |
-| Version | 0.4 — adds D14: constrain at trust boundaries, free inside the sandbox |
+| Version | 0.5 — adds D15 (owner's push exemptions) and D16 (config-based git hooks); D14: agents ask before a push |
 | Date | 2026-12-03 |
 | Scope | Developer workstation + operator/deployment environments, personal and enterprise |
 
@@ -62,7 +62,9 @@ There is also a separate need: **operators** (DevOps / Platform / Infra) want ag
 | D11 | **Adopt from the current state; assess before acting.** Existing projects enter through a read-only assessment, not phase 0. | Rewriting history wastes what works; acting before understanding breaks what works. |
 | D12 | **Change risk is classified, and controls scale with risk and lifecycle.** Live systems get behavior-preservation and progressive-delivery controls. | Most outages come from changes. A typo fix and a payment-flow change need different gates. |
 | D13 | **No big-bang rewrites.** Rewrites are business decisions backed by an ADR with evidence; the default path is incremental replacement under tests. | Rewrites routinely fail, lose implicit behavior and stall delivery — whether proposed by an agent or a senior engineer. |
-| D14 | **Constrain at trust boundaries, in proportion to blast radius — not by environment label.** Inside the sandbox (workspace, own branches, local clusters) agents and developers work freely; at the boundaries (secrets, new dependencies, protected branches, shared environments, publishing, production) controls are strict. | Attackers aim at production and data, but they often get in through developer machines and the supply chain. Friction in the inner loop gets bypassed; separating credentials is what makes a free developer sandbox safe. |
+| D14 | **Constrain at trust boundaries, in proportion to blast radius — not by environment label.** Inside the sandbox (workspace, own branches, local clusters) agents and developers work freely; at the boundaries (secrets, new dependencies, protected branches, shared environments, publishing, production) controls are strict. A push leaves the machine, so an agent asks first, also for its own branch. | Attackers aim at production and data, but they often get in through developer machines and the supply chain. Friction in the inner loop gets bypassed; separating credentials is what makes a free developer sandbox safe. |
+| D15 | **The owner can exempt an exact repository and branch from the L0 protected-branch check, for their own fast-forward push.** The list is user-owned (`~/.agent-harness/policy.local.json`), never in a repository, without wildcards. Force pushes, deletion and agent pushes stay blocked. An expiry date is optional here, unlike an organization waiver (§12.2); an expired entry stops working. | Setting an override on every push to a docs-only repository becomes a habit that weakens the check everywhere else. |
+| D16 | **L0 registers its git checks twice: as config-based hooks (`hook.agent-harness-*`, git >= 2.54) and through the global `core.hooksPath` for older git.** The dispatcher makes sure they run once. | A repository that sets its own `core.hooksPath` switches the global directory off, and a project must not need any change to work with L0. A cloned `.githooks/` is never run on its own: it is untrusted code. |
 
 ## 4. Architecture overview
 
@@ -100,7 +102,7 @@ Two planes run on top of this structure:
 | Write path | Branch → MR → review → CI | MR to GitOps/IaC repo → review → pipeline/Argo CD |
 | Main risks | Scope creep, hallucination, untrusted code, test tampering, secret leaks | Destructive actions, data loss, prompt injection via logs, credential misuse |
 | Default stance | Write in workspace, review before merge | Read-only, always |
-| Free (D14) | Edit, build, test, run locally; branch, commit, rebase, `--force-with-lease` on own branches; change local clusters (kind, k3d, minikube, docker-desktop) | Read everything: metrics, logs, traces, state |
+| Free (D14) | Edit, build, test, run locally; branch, commit, rebase; push own branches, also with `--force-with-lease` (agents ask first); change local clusters (kind, k3d, minikube, docker-desktop) | Read everything: metrics, logs, traces, state |
 | Strict (D14) | Boundaries: secrets, new dependencies, protected branches, shared environments, publishing | Actions: every change via MR, destructive never |
 | Precondition | No production credentials on developer machines | Dedicated read-only identities |
 
@@ -173,10 +175,14 @@ Installed once per machine. Effective immediately in any repo, including one clo
 | User-level agent rules | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` | Baseline behavior: branch-first, no direct push to default branch, verify before done, no secrets |
 | User-level agent settings | `~/.claude/settings.json`, `~/.codex/config.toml` | Permissions, sandbox, hook to the guard |
 | Guard | `~/.agent-harness/guard` | Deny/ask decisions on commands and protected-path writes, audit log |
-| Global git hooks | `git config --global core.hooksPath ~/.agent-harness/git-hooks` | `pre-push`: block default-branch push and force push; `pre-commit`: secret scan |
+| Global git hooks | Global git config: `hook.agent-harness-*` (git >= 2.54) and `core.hooksPath` → `~/.agent-harness/git-hooks` (D16) | `pre-push`: block default-branch push and force push; `pre-commit`: secret scan |
 | Data-boundary allowlist | `~/.agent-harness/policy.local.json` (user-owned: the installer creates it once and never overwrites it) | Remote prefixes where personal agents may work without asking (e.g. your own GitHub account). Unknown remotes → the agent asks first. **Never lists employer infrastructure**: a personal machine should not hold that information |
 
-Known limits: a repo-level `core.hooksPath` (e.g. husky) overrides the global one, so those repos must delegate to `~/.agent-harness/git-hooks/_dispatch.sh` (doctor detects this); a global `core.hooksPath` disables `.git/hooks/`, so the dispatcher always chains to the repo's own hooks; client-side checks can be bypassed (D2).
+L0 is a shared layer: a project does not need to know that it exists, and never has to change anything to work with it.
+
+The same file can list the owner's push exemptions (D15).
+
+Known limits: with git older than 2.54, a repo-level `core.hooksPath` (e.g. husky) switches the L0 git hooks off. `--doctor` and the session start note report which ones are skipped; the agent guard still applies. A global `core.hooksPath` disables `.git/hooks/`, so the dispatcher always chains to the repo's own hooks; client-side checks can be bypassed (D2).
 
 ### 6.2 L1 — Organization (follows the group/org)
 

@@ -6,6 +6,7 @@
     { "name": "harness: guard policy eval", "run": "node evals/eval-guard.mjs" },
     { "name": "harness: L0 guard eval", "run": "node l0/eval-guard.mjs" },
     { "name": "harness: L0 install eval", "run": "node l0/eval-install.mjs" },
+    { "name": "harness: L0 git hooks eval", "run": "node l0/eval-hooks.mjs" },
     { "name": "secrets: gitleaks", "run": "gitleaks detect --no-banner --redact --source .", "requires": "gitleaks", "optional": true }
   ]
 }
