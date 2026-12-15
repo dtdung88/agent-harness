@@ -3,7 +3,7 @@
 These rules apply in every repository on this machine, in addition to any project rules. Project rules may be stricter, never looser.
 
 ### Git
-- Work on a feature branch, one task per branch. Never commit or push directly to `main`, `master`, `develop`, `production` or `release/*`.
+- Work on a feature branch, one task per branch. Never commit or push directly to `main`, `master`, `develop`, `production` or `release/*`. Only exception: when the session notes that this repository is exempt, you may commit there if the user asks; the push stays with the user.
 - Integrate only through a merge/pull request. Never rewrite shared history or bypass hooks (`--no-verify`).
 - Rewriting your own feature branch (e.g. after a rebase) is fine: push it with `--force-with-lease`, never `--force`.
 - Never change git hook configuration (`core.hooksPath`) or the files under `~/.agent-harness/`.

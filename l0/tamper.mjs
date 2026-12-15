@@ -1,5 +1,5 @@
-// Structural checks for the tamper rules (those with "check" in policy.json): find out what a command writes, so that
-// reading or mentioning a protected setting stays free. Used by guard.mjs.
+// Structural checks for the rules with "check" in policy.json: find out what a command does, so that reading or
+// mentioning a protected setting stays free. Used by guard.mjs.
 //
 // This is not a full shell. Only commands known to treat their arguments as data are exempt from text matching.
 // Everything else (unknown commands, code for an interpreter, text that cannot be parsed) is returned as "opaque",
@@ -318,7 +318,8 @@ const NO_L0_HOOK = new Set(['add', 'archive', 'blame', 'branch', 'cat-file', 'ch
   'update-ref', 'version', 'worktree']);
 const GIT_VALUE_OPTS = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix']);
 
-function gitDecision(args, env) {
+// "git -C dir -c k=v push origin x" → sub "push", rest ["origin", "x"], overrides ["k=v"]
+function gitSubcommand(args) {
   const overrides = [];
   let i = 0;
   for (; i < args.length && args[i].startsWith('-'); i++) {
@@ -326,7 +327,11 @@ function gitDecision(args, env) {
     else if (args[i].startsWith('--config-env=')) overrides.push(args[i].slice('--config-env='.length));
     else if (GIT_VALUE_OPTS.has(args[i])) i++;
   }
-  const sub = args[i], rest = args.slice(i + 1);
+  return { sub: args[i], rest: args.slice(i + 1), overrides };
+}
+
+function gitDecision(args, env) {
+  const { sub, rest, overrides } = gitSubcommand(args);
   const found = [];
   if (sub === 'config') found.push(configDecision(rest));
   if (sub === 'clone') { // stored in the new repository
@@ -368,6 +373,16 @@ export const TAMPER_CHECKS = {
       if (c.verb === 'git') decision = strictest(decision, gitDecision(c.args, [...exported, ...c.env]));
     });
     return decision && { decision, ...(decision === 'ask' && { reason: 'Changing git hook configuration (AGT-002)' }) };
+  },
+  // A push leaves the machine (D14). A dry run changes nothing.
+  'git-push'(commands) {
+    const pushes = commands.some((c) => {
+      if (c.verb !== 'git') return false;
+      const { sub, rest } = gitSubcommand(c.args);
+      const pushing = sub === 'push' || sub === 'send-pack' || (sub === 'subtree' && rest.includes('push'));
+      return pushing && !rest.some((a) => a === '--dry-run' || a === '-n');
+    });
+    return pushes ? { decision: 'ask' } : null;
   },
   'harness-tamper'(commands, ctx) {
     let hit = false;

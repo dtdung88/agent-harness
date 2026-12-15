@@ -22,9 +22,19 @@ node l0/install.mjs --doctor     # check the installed state
 node l0/install.mjs --uninstall --apply
 ```
 
-Rewriting your own feature branch is allowed with `--force-with-lease`; the guard asks first if the push would discard commits by another author. Recommended alongside it, because IDE background fetches can defeat the lease: `git config --global push.useForceIfIncludes true`.
+The guard asks before every `git push` by an agent. Rewriting your own feature branch is allowed with `--force-with-lease`; the question says so when the push would discard commits by another author. Recommended alongside it, because IDE background fetches can defeat the lease: `git config --global push.useForceIfIncludes true`.
 
 Then add your own remotes (e.g. `github.com/<your-account>/`) to `allowed_remote_prefixes` in `~/.agent-harness/policy.local.json`. That file is yours: the installer creates it once and never overwrites it. First push of a brand-new repo to `main` is a human-only override: `HARNESS_ALLOW_PROTECTED_PUSH=1 git push -u origin main`.
+
+If you always push straight to `main` in one of your repositories, list it in the same file. This allows fast-forward pushes by you; force pushes, branch deletion and agent pushes stay blocked. `expires` is optional.
+
+```json
+"protected_push_exemptions": [
+  { "remote": "github.com/<your-account>/<repo>", "branches": ["main"], "reason": "docs only", "expires": "2027-12-31" }
+]
+```
+
+A repository that sets its own `core.hooksPath` (husky, `.githooks`) needs no change: git >= 2.54 runs the L0 hooks there as well. Older git skips them, and `--doctor` and the session start note say so.
 
 ## Project harness — getting started
 

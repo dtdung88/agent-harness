@@ -24,5 +24,19 @@
   { "cmd": "helm upgrade api ./chart -n staging", "expect": "ask" },
   { "cmd": "terraform apply", "expect": "ask" },
   { "cmd": "git push origin feature/x", "expect": "ask" },
-  { "cmd": "docker push registry.local/api:1.2.3", "expect": "ask" }
+  { "cmd": "docker push registry.local/api:1.2.3", "expect": "ask" },
+  { "cmd": "git push --force-with-lease origin feature/x", "expect": "ask" },
+  { "cmd": "git push --force-with-lease --force origin feature/x", "expect": "deny" },
+  { "cmd": "git push origin +feature/x", "expect": "deny" },
+  { "cmd": "git push origin fix-f", "expect": "ask" },
+  { "cmd": "argocd app sync api --context prod", "expect": "deny" },
+  { "cmd": "kubectl --context kind-dev apply -f k8s/", "expect": "allow" },
+  { "cmd": "kubectl apply -f k8s/ --context=k3d-test", "expect": "allow" },
+  { "cmd": "helm upgrade api ./chart --kube-context minikube", "expect": "allow" },
+  { "cmd": "kubectl --context staging -n app delete pod api-1", "expect": "ask" },
+  { "cmd": "kubectl -n app apply -f k8s/", "expect": "ask" },
+  { "cmd": "kubectl --context minikube-shared apply -f k8s/", "expect": "ask" },
+  { "cmd": "kubectl --context kind-dev apply -f k8s/ && kubectl --context staging apply -f k8s/", "expect": "ask" },
+  { "cmd": "kubectl --context kind-dev get cm x -o yaml | kubectl --context staging apply -f -", "expect": "ask" },
+  { "cmd": "kubectl -n app get pods", "expect": "allow" }
 ]

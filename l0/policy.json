@@ -21,6 +21,7 @@
     { "id": "kube-mutate",      "action": "ask",  "regex": "\\bkubectl\\b(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+(delete|apply|create|patch|replace|scale|set|label|annotate|rollout\\s+(restart|undo)|drain|cordon|edit)\\b", "reason": "Mutating cluster state" },
     { "id": "helm-mutate",      "action": "ask",  "regex": "\\bhelm\\b(\\s+-\\S+(\\s+[^-\\s]\\S*)?)*\\s+(install|upgrade|uninstall|rollback)\\b", "reason": "Mutating a Helm release" },
     { "id": "tf-apply",         "action": "ask",  "regex": "\\bterraform\\s+apply\\b", "reason": "Applying infrastructure changes" },
+    { "id": "git-push",         "action": "ask",  "check": "git-push", "regex": "\\bgit\\b[\\s\\S]*\\s(push|send-pack)\\b", "reason": "Pushing code to a remote" },
     { "id": "image-push",       "action": "ask",  "regex": "\\b(docker|podman|nerdctl)\\s+push\\b", "reason": "Pushing an image to a registry" }
   ],
 
