@@ -36,6 +36,16 @@ If you always push straight to `main` in one of your repositories, list it in th
 
 A repository that sets its own `core.hooksPath` (husky, `.githooks`) needs no change: git >= 2.54 runs the L0 hooks there as well. Older git skips them, and `--doctor` and the session start note say so.
 
+### Personal skills
+
+`l0/skills/` holds personal skills that follow you everywhere, for example `session-handoff` (end a session with a handoff, resume from one). The installer does not copy them. Upload each one to claude.ai instead, so it works in chat and Claude Code syncs it down to `~/.claude/skills/synced/` (v2.1.273 or later, signed in with a claude.ai account):
+
+```bash
+cd l0/skills && zip -r /tmp/session-handoff.zip session-handoff
+```
+
+Then in claude.ai: **Plugins → Add → Upload plugin** (older layout: **Customize → Skills → Create skill → Upload a skill**). Do not also copy the skill into `~/.claude/skills/`: Claude Code would load it twice. The matching session and delegation rules are part of `l0/rules.md`, so the installer already writes them to `CLAUDE.md` and Codex `AGENTS.md`; for claude.ai chat, paste the "Sessions" and "Delegation within one task" sections into **Settings → Instructions**.
+
 ## Project harness — getting started
 
 ```bash
