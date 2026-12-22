@@ -176,7 +176,8 @@ export function evaluate(command, policy, options = {}) {
   const kube = policy.kube || { local_context_patterns: [], prod_context_patterns: [], local_relaxed_rules: [] };
   const matchAny = (s, pats) => pats.some((p) => new RegExp(p, 'i').test(s));
   const shell = parseShell(command);
-  const ctx = { cwd, home: os.homedir(), protectedFiles: policy.protected_files.home_relative };
+  const pf = policy.protected_files;
+  const ctx = { cwd, home: os.homedir(), protectedFiles: pf.home_relative, instructionFiles: pf.ask_home_relative ?? [], userDataDirs: pf.ask_delete_home_relative ?? [] };
   let defaultCtx; // resolved lazily, once per command
   let deny = null, ask = null; // the first reason of each; deny wins
   const found = (r) => { if (r?.decision === 'deny') deny ??= r; else if (r) ask ??= r; };
@@ -238,6 +239,9 @@ export function evaluateFileWrite(filePath, policy, home = os.homedir()) {
     if (target === prot || (isDir && target.startsWith(prot + '/'))) {
       return { decision: 'deny', rule: { id: 'protected-file', reason: `Editing harness/agent configuration (${rel}) is not allowed for agents` } };
     }
+  }
+  if ((policy.protected_files.ask_home_relative ?? []).some((rel) => target === norm(path.join(home, rel)))) {
+    return { decision: 'ask', rule: policy.compiled.find((r) => r.id === 'agent-instructions') ?? { id: 'agent-instructions', reason: 'Changing user-level agent instructions' } };
   }
   return { decision: 'allow' };
 }
