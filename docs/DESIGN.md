@@ -546,6 +546,9 @@ Any loosening of an intent needs a waiver: intent ID, scope, reason, approver, *
 | Test tampering to pass `verify` | AGT-003, code owners on tests/CI |
 | Slopsquatting / malicious packages | AGT-004, registry proxy, provenance checks |
 | Malicious or compromised MCP server | Pinned versions, internal sources, read-only scopes, review before adding |
+| Agent adds a plugin whose hooks run outside the guard | L0 guard asks before an agent installs, enables or updates a plugin or adds a marketplace |
+| Injected instructions written into user-level agent instructions, read by every later session | L0 guard asks before an agent changes `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md` |
+| Agent deletes user data that tools keep outside repositories (for example a local history) | L0 guard asks before an agent deletes or moves anything under `~/.config`, `~/.local/share` or `~/.local/state` |
 | Credential sprawl from "quick setup" tokens | Agents never create long-lived tokens; doctor lists tokens and their expiry |
 | Enterprise code sent to unapproved provider | AGT-005, L0 boundary map |
 | Compromised harness release | Signed releases, code-owner review, pinned versions |

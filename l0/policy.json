@@ -12,6 +12,9 @@
     { "id": "hook-tamper",      "action": "deny", "check": "hook-tamper", "regex": "core\\.hooksPath|HARNESS_ALLOW_(PROTECTED|FORCE)_PUSH", "reason": "Changing or overriding git hook enforcement (AGT-002)" },
     { "id": "harness-tamper",   "action": "deny", "check": "harness-tamper", "regex": "\\b(rm|del|mv|move|cp|copy|sed\\s+-i|tee|Remove-Item|Move-Item|Set-Content|Add-Content|Out-File)\\b.*\\.agent-harness(?![\\w-])|>\\s*\\S*\\.agent-harness(?![\\w-])", "reason": "Modifying the personal harness" },
     { "id": "agent-config-tamper", "action": "deny", "check": "protected-files", "regex": "(\\b(rm|del|mv|move|cp|copy|sed\\s+-i|tee|Remove-Item|Move-Item|Set-Content|Add-Content|Out-File)\\b.*|>\\s*\\S*)(~|HOME\\}?|USERPROFILE%?|[\\\\/](home|Users)[\\\\/][^\\\\/\\s]+)[\\\\/]\\.(claude[\\\\/]settings\\.json|codex[\\\\/]config\\.toml)", "reason": "Changing the agent configuration, which registers the guard" },
+    { "id": "agent-instructions", "action": "ask", "check": "instruction-files", "regex": "(\\b(rm|del|mv|move|cp|copy|sed\\s+-i|tee|Remove-Item|Move-Item|Set-Content|Add-Content|Out-File)\\b.*|>\\s*\\S*)(~|HOME\\}?|USERPROFILE%?|[\\\\/](home|Users)[\\\\/][^\\\\/\\s]+)[\\\\/]\\.(claude[\\\\/]CLAUDE\\.md|codex[\\\\/]AGENTS\\.md)", "reason": "Changing your user-level agent instructions, which every session in every repository reads" },
+    { "id": "agent-plugin",     "action": "ask",  "commands": ["claude"], "regex": "\\bclaude\\s+plugins?\\s+(install|i|enable|update|marketplace\\s+(add|update))\\b", "reason": "Adding or enabling a Claude Code plugin: its hooks run outside the guard" },
+    { "id": "user-data-delete", "action": "ask",  "check": "user-data", "regex": "\\b(rm|rmdir|del|rd|mv|move|Remove-Item|Move-Item)\\b[^|;&]*\\s(~|\\$HOME|\\$\\{HOME\\}|[\\\\/](home|Users)[\\\\/][^\\\\/\\s]+)[\\\\/]\\.(config|local[\\\\/](share|state))([\\\\/]|\\s|$)", "reason": "Deleting user data under ~/.config, ~/.local/share or ~/.local/state" },
     { "id": "harness-install", "action": "ask",  "commands": ["node", "bun", "deno"], "regex": "\\bl0[\\\\/]install\\.mjs\\b.*--(apply|uninstall)", "reason": "Changing the personal harness installation" },
     { "id": "kube-prod",        "action": "deny", "regex": "\\b(kubectl|helm|k9s|argocd)\\b.*(--context[= ]\\S*prod|--kube-context[= ]\\S*prod)", "reason": "Agents must not act on production contexts" },
     { "id": "data-destroy",     "action": "deny", "regex": "\\bterraform\\b(\\s+-\\S+)*\\s+destroy\\b|--auto-approve\\b|-auto-approve\\b|\\bDROP\\s+(TABLE|DATABASE|SCHEMA)\\b|\\bTRUNCATE\\s+TABLE\\b", "reason": "Destructive operation on infrastructure or data (OPS-003)" },
@@ -34,8 +37,10 @@
   },
 
   "protected_files": {
-    "$comment": "Agents may not change these, with the Edit/Write tools or from the shell (paths relative to the home directory).",
-    "home_relative": [".agent-harness/", ".claude/settings.json", ".codex/config.toml", ".gitconfig"]
+    "$comment": "Paths relative to the home directory, checked for the Edit/Write tools and from the shell. home_relative: agents may not change them. ask_home_relative: agents ask before changing them. ask_delete_home_relative: agents ask before deleting or moving anything in them.",
+    "home_relative": [".agent-harness/", ".claude/settings.json", ".codex/config.toml", ".gitconfig"],
+    "ask_home_relative": [".claude/CLAUDE.md", ".codex/AGENTS.md"],
+    "ask_delete_home_relative": [".config/", ".local/share/", ".local/state/"]
   },
 
   "claude_deny_read": [

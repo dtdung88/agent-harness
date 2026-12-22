@@ -22,7 +22,7 @@ node l0/install.mjs --doctor     # check the installed state
 node l0/install.mjs --uninstall --apply
 ```
 
-The guard asks before every `git push` by an agent. Rewriting your own feature branch is allowed with `--force-with-lease`; the question says so when the push would discard commits by another author. Recommended alongside it, because IDE background fetches can defeat the lease: `git config --global push.useForceIfIncludes true`.
+The guard asks before every `git push` by an agent. It also asks before an agent installs, enables or updates a Claude Code plugin (its hooks run outside the guard), changes your user-level instructions (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`), or deletes anything under `~/.config`, `~/.local/share` or `~/.local/state`. Rewriting your own feature branch is allowed with `--force-with-lease`; the question says so when the push would discard commits by another author. Recommended alongside it, because IDE background fetches can defeat the lease: `git config --global push.useForceIfIncludes true`.
 
 Then add your own remotes (e.g. `github.com/<your-account>/`) to `allowed_remote_prefixes` in `~/.agent-harness/policy.local.json`. That file is yours: the installer creates it once and never overwrites it. First push of a brand-new repo to `main` is a human-only override: `HARNESS_ALLOW_PROTECTED_PUSH=1 git push -u origin main`.
 

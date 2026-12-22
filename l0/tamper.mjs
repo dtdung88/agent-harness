@@ -515,18 +515,43 @@ export const TAMPER_CHECKS = {
   },
   // Same list as the Edit/Write tools: protected_files.home_relative.
   'protected-files'(commands, ctx) {
-    let decision = null;
-    const files = ctx.protectedFiles.map((f) => resolvePath(f, ctx.home, ctx.home).toLowerCase());
+    const { direct, parentGone, maybe } = fileEffects(commands, ctx, ctx.protectedFiles);
+    if (direct || parentGone) return { decision: 'deny' };
+    return maybe ? { decision: 'ask', reason: 'Copying into a directory that holds agent configuration; it may overwrite it' } : null;
+  },
+  // Same list as the Edit/Write tools: protected_files.ask_home_relative.
+  'instruction-files'(commands, ctx) {
+    const { direct, parentGone, maybe } = fileEffects(commands, ctx, ctx.instructionFiles ?? []);
+    return direct || parentGone || maybe ? { decision: 'ask' } : null;
+  },
+  // protected_files.ask_delete_home_relative: removing or moving away anything in these directories, or the directories.
+  'user-data'(commands, ctx) {
+    const dirs = (ctx.userDataDirs ?? []).map((d) => resolvePath(d, ctx.home, ctx.home).toLowerCase());
+    let hit = false;
     walk(commands, ctx, (c, written, resolve) => {
-      const { removed, filled, inside } = directoryEffects(c.verb, c.args);
-      const lower = (paths) => paths.map((p) => resolve(p).toLowerCase());
-      const within = (p, dir) => p === dir || p.startsWith(`${dir.replace(/\/$/, '')}/`);
-      const direct = [...written.map((p) => p.toLowerCase()), ...lower(inside)].some((p) => files.some((f) => within(p, f)))
-        || written.some((p) => files.some((f) => globReaches(p.toLowerCase(), f)));
-      const parentGone = lower(removed).some((p) => files.some((f) => within(f, p)));
-      const maybe = lower(filled).some((p) => files.some((f) => within(f, p))) || lower(inside).some((p) => files.some((f) => globReaches(p, f)));
-      decision = strictest(decision, direct || parentGone ? 'deny' : null, maybe ? 'ask' : null);
+      const gone = [...directoryEffects(c.verb, c.args).removed.map(resolve), ...(c.verb === 'find' ? written : [])].map((p) => p.toLowerCase());
+      hit ||= gone.some((p) => dirs.some((d) => within(p, d) || within(d, p) || globReaches(p, d)));
     });
-    return decision && { decision, ...(decision === 'ask' && { reason: 'Copying into a directory that holds agent configuration; it may overwrite it' }) };
+    return hit ? { decision: 'ask' } : null;
   },
 };
+
+function within(p, dir) {
+  return p === dir || p.startsWith(`${dir.replace(/\/$/, '')}/`);
+}
+
+// How a command changes the given files (home-relative): directly (written, or created inside a directory),
+// by removing a parent directory, or maybe (a directory filled with unknown names, or a glob that may name them).
+function fileEffects(commands, ctx, homeRelative) {
+  const files = homeRelative.map((f) => resolvePath(f, ctx.home, ctx.home).toLowerCase());
+  const hit = { direct: false, parentGone: false, maybe: false };
+  walk(commands, ctx, (c, written, resolve) => {
+    const { removed, filled, inside } = directoryEffects(c.verb, c.args);
+    const lower = (paths) => paths.map((p) => resolve(p).toLowerCase());
+    hit.direct ||= [...written.map((p) => p.toLowerCase()), ...lower(inside)].some((p) => files.some((f) => within(p, f)))
+      || written.some((p) => files.some((f) => globReaches(p.toLowerCase(), f)));
+    hit.parentGone ||= lower(removed).some((p) => files.some((f) => within(f, p)));
+    hit.maybe ||= lower(filled).some((p) => files.some((f) => within(f, p))) || lower(inside).some((p) => files.some((f) => globReaches(p, f)));
+  });
+  return hit;
+}
