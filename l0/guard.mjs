@@ -282,8 +282,44 @@ function audit(home, entry) {
 
 const readStdin = () => new Promise((res) => { let d = ''; process.stdin.on('data', (c) => (d += c)); process.stdin.on('end', () => res(d)); });
 
+const askClaude = (reason) => process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `[agent-harness L0] ${reason}` } }));
+
+// Decides about one tool call. Throws when it cannot decide.
+async function checkToolCall() {
+  const policy = loadPolicy();
+  const input = JSON.parse(await readStdin());
+  const tool = input.tool_name;
+  if (!tool) throw new Error('the hook input names no tool');
+  const ti = input.tool_input || {};
+  let r;
+  if (/^(Bash|PowerShell)$/.test(tool)) {
+    const command = ti.command ?? '';
+    if (typeof command !== 'string') throw new Error('the command is not text');
+    r = evaluate(command, policy, { cwd: input.cwd });
+  } else if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(tool)) r = evaluateFileWrite(ti.file_path || ti.notebook_path, policy);
+  else return;
+  if (r.decision !== 'allow') audit(os.homedir(), { agent: 'claude', session: input.session_id, tool, command: ti.command, file: ti.file_path, decision: r.decision, rule: r.rule.id });
+  if (r.decision === 'deny') {
+    process.stderr.write(`[agent-harness L0] BLOCKED (${r.rule.id}): ${r.rule.reason.replace(/\.$/, '')}. Do not try to work around this; tell the user if it is truly needed.\n`);
+    process.exit(2);
+  }
+  if (r.decision === 'ask') askClaude(`${r.rule.reason} (${r.rule.id})`);
+}
+
 async function main() {
   const args = process.argv.slice(2);
+
+  if (args[0] === '--hook' && args[1] === 'claude') {
+    // Claude Code runs the call when a hook ends with an error, so an error here has to ask. The installer registers
+    // the hook with onFailure "block" for the errors that happen before this point.
+    try { await checkToolCall(); } catch (e) {
+      const why = String(e?.message ?? e).split('\n')[0].slice(0, 200);
+      audit(os.homedir(), { agent: 'claude', decision: 'ask', rule: 'guard-error', error: why });
+      askClaude(`The guard failed, so this call was not checked: ${why}. Approve it only if you know what it does, and run "node l0/install.mjs --doctor" in agent-harness (guard-error)`);
+    }
+    process.exit(0);
+  }
+
   const policy = loadPolicy();
 
   if (args[0] === '--session-start') {
@@ -314,25 +350,6 @@ async function main() {
     const active = listed.some((e) => !isExpired(e));
     if (listed.length && !active) process.stderr.write(`agent-harness L0: the exemption for '${args[2]}' in policy.local.json expired on ${listed.map((e) => e.expires).sort().pop()}.\n`);
     process.exit(active ? 0 : 1);
-  }
-
-  if (args[0] === '--hook' && args[1] === 'claude') {
-    const input = JSON.parse((await readStdin()) || '{}');
-    const tool = input.tool_name || '';
-    const ti = input.tool_input || {};
-    let r;
-    if (/^(Bash|PowerShell)$/.test(tool)) r = evaluate(ti.command || '', policy, { cwd: input.cwd });
-    else if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(tool)) r = evaluateFileWrite(ti.file_path || ti.notebook_path, policy);
-    else process.exit(0);
-    if (r.decision !== 'allow') audit(os.homedir(), { agent: 'claude', session: input.session_id, tool, command: ti.command, file: ti.file_path, decision: r.decision, rule: r.rule.id });
-    if (r.decision === 'deny') {
-      process.stderr.write(`[agent-harness L0] BLOCKED (${r.rule.id}): ${r.rule.reason.replace(/\.$/, '')}. Do not try to work around this; tell the user if it is truly needed.\n`);
-      process.exit(2);
-    }
-    if (r.decision === 'ask') {
-      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `[agent-harness L0] ${r.rule.reason} (${r.rule.id})` } }));
-    }
-    process.exit(0);
   }
 
   const i = args.indexOf('--cmd');
