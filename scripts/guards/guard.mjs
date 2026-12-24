@@ -34,26 +34,39 @@ function audit(entry) {
   } catch { /* auditing must never break the main flow */ }
 }
 
+const readStdin = () => new Promise((res) => { let d = ''; process.stdin.on('data', (c) => (d += c)); process.stdin.on('end', () => res(d)); });
+const askClaude = (reason) => process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `[harness guard] ${reason}` } }));
+
+// Decides about one tool call. Throws when it cannot decide.
+async function checkToolCall() {
+  const rules = compileRules(loadHarness());
+  const input = JSON.parse(await readStdin());
+  const cmd = input.tool_input?.command ?? '';
+  if (typeof cmd !== 'string') throw new Error('the command is not text');
+  const r = evaluate(cmd, rules);
+  audit({ agent: 'claude', session: input.session_id, command: cmd, decision: r.decision, rule: r.rule?.id });
+  if (r.decision === 'deny') {
+    process.stderr.write(`[harness guard] BLOCKED (${r.rule.id}): ${r.rule.reason}. Do not try to work around this; tell the user if it is truly needed.\n`);
+    process.exit(2);
+  }
+  if (r.decision === 'ask') askClaude(`${r.rule.reason} (${r.rule.id})`);
+}
+
 async function main() {
   const args = process.argv.slice(2);
-  const rules = compileRules(loadHarness());
-  const hookMode = args[args.indexOf('--hook') + 1];
 
-  if (args.includes('--hook') && hookMode === 'claude') {
-    const input = JSON.parse(await new Promise((res) => { let d = ''; process.stdin.on('data', (c) => (d += c)); process.stdin.on('end', () => res(d || '{}')); }));
-    const cmd = input.tool_input?.command ?? '';
-    const r = evaluate(cmd, rules);
-    audit({ agent: 'claude', session: input.session_id, command: cmd, decision: r.decision, rule: r.rule?.id });
-    if (r.decision === 'deny') {
-      process.stderr.write(`[harness guard] BLOCKED (${r.rule.id}): ${r.rule.reason}. Do not try to work around this; tell the user if it is truly needed.\n`);
-      process.exit(2);
-    }
-    if (r.decision === 'ask') {
-      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `[harness guard] ${r.rule.reason} (${r.rule.id})` } }));
+  if (args.includes('--hook') && args[args.indexOf('--hook') + 1] === 'claude') {
+    // Claude Code runs the call when a hook ends with an error, so an error here has to ask. The generated settings
+    // use onFailure "block" for the errors that happen before this point.
+    try { await checkToolCall(); } catch (e) {
+      const why = String(e?.message ?? e).split('\n')[0].slice(0, 200);
+      audit({ agent: 'claude', decision: 'ask', rule: 'guard-error', error: why });
+      askClaude(`The guard failed, so this call was not checked: ${why}. Approve it only if you know what it does (guard-error)`);
     }
     process.exit(0);
   }
 
+  const rules = compileRules(loadHarness());
   const i = args.indexOf('--cmd');
   if (i === -1) { console.error('Usage: guard.mjs --cmd "<command>" | --hook claude'); process.exit(64); }
   const cmd = args.slice(i + 1).join(' ');

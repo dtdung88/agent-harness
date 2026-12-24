@@ -34,6 +34,8 @@ If you always push straight to `main` in one of your repositories, list it in th
 ]
 ```
 
+If the guard itself fails, it does not let the call through in silence. It asks when it hits an error, and Claude Code (2.1.295 or later) blocks the call when the guard cannot start or times out. The agent cannot repair that for you: in your own terminal run `node l0/install.mjs --doctor`, then `--apply` to reinstall or `--uninstall --apply` to remove L0.
+
 A repository that sets its own `core.hooksPath` (husky, `.githooks`) needs no change: git >= 2.54 runs the L0 hooks there as well. Older git skips them, and `--doctor` and the session start note say so.
 
 The session and delegation rules are part of `l0/rules.md`, so the installer already writes them to `CLAUDE.md` and Codex `AGENTS.md`. claude.ai chat does not read those files: paste the "Sessions" and "Delegation within one task" sections of `l0/rules.md` into **Settings → Instructions** there. A `session-handoff` skill (end a session with a handoff, resume from one) is available from agent-ops-kit.

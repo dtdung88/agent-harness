@@ -105,6 +105,48 @@ for (const [name, content] of Object.entries({
   check(r.status === 2, 'local file cannot switch off managed rules');
 }
 
+{ // A guard that breaks must never let a call through in silence: it asks, or Claude Code blocks (onFailure).
+  const h = newHome('broken-guard');
+  h.apply('install for a broken guard');
+  const hook = (input) => {
+    const r = spawnSync(process.execPath, [h.file('guard.mjs'), '--hook', 'claude'], { encoding: 'utf8', env: h.env, input });
+    let out = {};
+    try { out = JSON.parse(r.stdout).hookSpecificOutput; } catch { /* no decision */ }
+    return { status: r.status, decision: out.permissionDecision, reason: out.permissionDecisionReason ?? '', all: `exit ${r.status} ${r.stdout}${r.stderr}` };
+  };
+  const call = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: tmp });
+  const asks = (r, label) => check(r.status === 0 && r.decision === 'ask' && r.reason.includes('The guard failed'), label, r.all);
+
+  const free = hook(call('git status'));
+  check(free.status === 0 && !free.decision, 'a working guard lets a harmless command through', free.all);
+  check(hook(call('git push --force origin main')).status === 2, 'a working guard still denies');
+  check(hook(JSON.stringify({ tool_name: 'Read', tool_input: {} })).all.trim() === 'exit 0', 'a tool that the guard does not check stays free');
+
+  asks(hook('not json'), 'malformed input asks');
+  asks(hook(''), 'empty input asks');
+  asks(hook('null'), 'input that is not an object asks');
+  asks(hook(call(42)), 'a command that is not text asks');
+  const policy = h.read('policy.json');
+  for (const [name, text] of Object.entries({ 'that is not JSON': '{ not json', 'without rules': '{}', 'with an invalid regex': policy.replace('"regex": "', '"regex": "(') })) {
+    h.write('policy.json', text);
+    asks(hook(call('git status')), `a policy ${name} asks`);
+  }
+  h.write('policy.json', policy);
+
+  // Errors before the guard runs (a missing file, no node, a timeout) are up to Claude Code.
+  const settings = path.join(h.home, '.claude', 'settings.json');
+  const ours = () => JSON.parse(fs.readFileSync(settings, 'utf8')).hooks.PreToolUse.flatMap((e) => e.hooks);
+  check(ours().length === 1 && ours()[0].onFailure === 'block', 'the guard hook is registered to block when it fails', JSON.stringify(ours()));
+  const row = 'Claude blocks the call when the guard cannot run';
+  check(h.run('--doctor').out.includes(`✓ ${row}`), 'doctor confirms that a failing guard blocks');
+  const old = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  delete old.hooks.PreToolUse[0].hooks[0].onFailure;
+  fs.writeFileSync(settings, JSON.stringify(old));
+  check(h.run('--doctor').out.includes(`✗ ${row}`), 'doctor reports a hook from an older install');
+  h.apply('upgrade of the hook');
+  check(ours().length === 1 && ours()[0].onFailure === 'block', 'reinstall upgrades the older hook in place', JSON.stringify(ours()));
+}
+
 { // A repository with its own hooks directory switches the L0 git hooks off: warn, but never blame the project.
   const h = newHome('hooks-override');
   h.write(LOCAL, { allowed_remote_prefixes: [PREFIX] });

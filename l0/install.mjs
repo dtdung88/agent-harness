@@ -162,7 +162,7 @@ function planInstall() {
     merged.hooks[event] = (merged.hooks[event] || []).filter((e) => !JSON.stringify(e).includes(MARK));
     merged.hooks[event].push(entry);
   };
-  const preToolUse = { matcher: 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: `${GUARD_CMD} --hook claude`, timeout: 10 }] };
+  const preToolUse = { matcher: 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: `${GUARD_CMD} --hook claude`, timeout: 10, onFailure: 'block' }] }; // without it a guard that cannot run lets the call through; Claude Code >= 2.1.295
   const sessionStart = { hooks: [{ type: 'command', command: `${GUARD_CMD} --session-start claude`, timeout: 10 }] };
   addHook('PreToolUse', preToolUse);
   addHook('SessionStart', sessionStart);
@@ -258,6 +258,7 @@ function doctor() {
   check(registered, `L0 config hooks registered (used by git >= 2.54; this is ${git('--version').stdout.trim().replace('git version ', '')})`, 're-run installer');
   const s = readJson(CLAUDE_SETTINGS, {});
   check(JSON.stringify(s.hooks?.PreToolUse || []).includes(MARK), 'Claude PreToolUse guard hook');
+  check((s.hooks?.PreToolUse || []).flatMap((e) => e.hooks || []).some((x) => x.command?.includes(MARK) && x.onFailure === 'block'), 'Claude blocks the call when the guard cannot run', 're-run installer');
   check(JSON.stringify(s.hooks?.SessionStart || []).includes(MARK), 'Claude SessionStart boundary hook');
   check(fs.existsSync(CLAUDE_MD) && fs.readFileSync(CLAUDE_MD, 'utf8').includes(BEGIN), 'Claude user rules (CLAUDE.md block)');
   if (fs.existsSync(CODEX_DIR)) check(fs.existsSync(CODEX_MD) && fs.readFileSync(CODEX_MD, 'utf8').includes(BEGIN), 'Codex user rules (AGENTS.md block)', 're-run installer');
